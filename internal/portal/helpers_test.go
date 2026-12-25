@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -27,3 +28,12 @@ func codes(ws []Warning) map[string]bool {
 func isValidation(err error) bool { var e *ValidationError; return errors.As(err, &e) }
 func isNotFound(err error) bool   { var e *NotFoundError; return errors.As(err, &e) }
 func ptr[T any](v T) *T           { return &v }
+
+func dumpJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}

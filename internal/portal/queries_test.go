@@ -81,7 +81,7 @@ func TestYearAndMinistryAreAppliedByThePortal(t *testing.T) {
 		t.Fatalf("one ministry can exceed the cap: %+v, %v", res, err)
 	}
 	res, err = c.Salaries(bg, Query{Ministry: "E05023901", Year: 2025, Limit: 1, Offset: 3})
-	if err != nil || res.Truncated || res.PortalTotal != portaltest.ForeignSalariesIn2025 || *res.Rows[0].Year != 2025 || *res.Rows[0].Amount != 60_003 || *res.NextOffset != 4 {
+	if err != nil || res.Truncated || res.PortalTotal != portaltest.ForeignSalariesIn2025 || *res.Rows[0].Year != 2025 || *res.Rows[0].Position != "EMBAJADOR EN PAÍS 100" || *res.NextOffset != 4 {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
 	if !reflect.DeepEqual(res.Filters.Ministry.Codes, []string{"E04585801", "E05023901"}) || *res.Filters.Year != 2025 {
@@ -169,7 +169,7 @@ func TestPortalSearchPreselectsLargeSets(t *testing.T) {
 	// Neither word of the first query is unique, but only "malaga" fits in one export. The
 	// portal also finds three agreements whose title does not have the word.
 	res, err := c.Agreements(bg, Query{Active: active, Text: "ayuntamiento Málaga", Limit: 10})
-	if err != nil || res.Truncated || res.Filters.PortalTerm != "malaga" || res.PortalTotal != 9 || res.TotalMatched != 5 || !codes(res.Warnings)[WarnPortalTextSearch] {
+	if err != nil || res.Truncated || res.Filters.PortalTerm != "malaga" || res.PortalTotal != 9 || res.BasePortalTotal != portaltest.InteriorActiveTotal+portaltest.EqualityActiveTotal || res.TotalMatched != 5 || !codes(res.Warnings)[WarnPortalTextSearch] {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
 	for _, r := range res.Rows {
@@ -182,10 +182,9 @@ func TestPortalSearchPreselectsLargeSets(t *testing.T) {
 	if err != nil || !res.Truncated || !codes(res.Warnings)[WarnTruncated] {
 		t.Errorf("result = %+v, %v", res, err)
 	}
-	// An unknown word gives an empty and complete result without an export.
-	asked := len(srv.Asked())
+	// An unknown word gives no rows, but the result does not claim to be complete.
 	res, err = c.Agreements(bg, Query{Active: active, Text: "zzzqqq", Limit: 1})
-	if err != nil || res.Truncated || res.PortalTotal != 0 || res.TotalMatched != 0 || res.Filters.PortalTerm != "zzzqqq" || len(srv.Asked()) != asked {
+	if err != nil || !res.Truncated || res.PortalTotal != res.BasePortalTotal || res.TotalMatched != 0 || res.Filters.PortalTerm != "" {
 		t.Errorf("result = %+v, %v", res, err)
 	}
 	// Words that are too short for the portal's index leave the set as it is.
@@ -195,7 +194,7 @@ func TestPortalSearchPreselectsLargeSets(t *testing.T) {
 	}
 	// The number of extra lookups is bounded.
 	before := srv.Hits.Load()
-	if _, err = c.Agreements(bg, Query{Active: active, Text: "convenio ministerio interior ayuntamiento con del aaa bbb ccc", Limit: 1}); err != nil || srv.Hits.Load()-before > maxNarrowingLookups+1 {
+	if _, err = c.Agreements(bg, Query{Active: active, Text: "convenio ministerio interior ayuntamiento con del aaa bbb ccc", Limit: 1}); err != nil || srv.Hits.Load()-before > maxNarrowingLookups+2 { // with the page and the export
 		t.Errorf("%d requests, %v", srv.Hits.Load()-before, err)
 	}
 }
@@ -229,16 +228,16 @@ func TestRowsAreTyped(t *testing.T) {
 	if got := dump(zero.Rows, err); !strings.Contains(got, `"gross_annual_pay_eur":0`) {
 		t.Errorf("a published 0 must stay 0: %s", got)
 	}
-	agreements, err := c.Agreements(bg, Query{Ministry: "igualdad", Limit: 1})
+	agreements, err := c.Agreements(bg, Query{Ministry: "igualdad", Text: "extremadura", Limit: 1})
 	if got := dump(agreements.Rows, err); got != `[{"title":"CONVENIO ENTRE EL MINISTERIO DE IGUALDAD Y LA COMUNIDAD AUTÓNOMA DE EXTREMADURA","ministry":"Ministerio de Igualdad","type":"Convenio","active":true}]` {
 		t.Errorf("agreements = %s", got)
 	}
 	doors, err := c.RevolvingDoor(bg, Query{Limit: 5})
-	if got := dump(doors.Rows[0], err); got != `{"name":"EJEMPLO UNO, ANA","former_position":"S.E. DE COMUNICACION","ministry":"PRESIDENCIA DEL GOBIERNO","left_office_date":"2024-12-04","company_or_activity":"Miembro del Consejo Asesor de Telefónica de España, S.A.U.","authorisation_date":"2025-02-25"}` {
+	if got := dump(doors.Rows[1], err); got != `{"name":"EJEMPLO UNO, ANA","former_position":"S.E. DE COMUNICACION","ministry":"PRESIDENCIA DEL GOBIERNO","left_office_date":"2024-12-04","company_or_activity":"Miembro del Consejo Asesor de Telefónica de España, S.A.U.","authorisation_date":"2025-02-25"}` {
 		t.Errorf("authorisation = %s", got)
 	}
-	if doors.Rows[2].LeftOffice != nil || !codes(doors.Warnings)[WarnUnreadable] {
-		t.Errorf("31/02/2025 is not a date: %+v", doors.Rows[2])
+	if doors.Rows[0].LeftOffice != nil || !codes(doors.Warnings)[WarnUnreadable] {
+		t.Errorf("31/02/2025 is not a date: %+v", doors.Rows[0])
 	}
 	severance, err := c.Severance(bg, Query{Limit: 5})
 	if got := dump(severance.Rows[1], err); got != `{"name":"Ejemplo Cinco, Marta","ministry":"Ministerio de Economia y Competitividad","former_position":"Ex Presidenta","left_office_date":"2020-12-15","payment_start_date":"2020-12-16","payment_end_date":null,"monthly_amount_eur":10803.09,"total_received_eur":0}` {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -145,6 +146,11 @@ type Server struct {
 	Hits atomic.Int32
 	// Before runs first; it returns true when it has answered the request.
 	Before func(w http.ResponseWriter, r *http.Request) bool
+	// Unindexed lists the categories whose text search ignores the published columns and finds
+	// only hidden text. The live portal does that for salaries and authorisations.
+	Unindexed map[string]bool
+	// Shuffle makes every export return its records in another order.
+	Shuffle bool
 
 	mu      sync.Mutex
 	records map[string][]Record
@@ -160,7 +166,7 @@ var (
 // New starts a fake server.
 func New(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{records: maps.Clone(shared()), exports: map[string][]byte{}}
+	s := &Server{records: maps.Clone(shared()), exports: map[string][]byte{}, Unindexed: map[string]bool{Salaries: true, Authorisations: true}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	return s
@@ -271,6 +277,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	raw, decodeErr := base64.StdEncoding.DecodeString(q.Get("inputEncode"))
 	s.mu.Lock()
 	s.asked = append(s.asked, n)
+	turn := len(s.asked)
 	override := s.exports[q.Get("categoria")]
 	s.mu.Unlock()
 	if err != nil || decodeErr != nil || n > 2000 {
@@ -284,6 +291,9 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	matches, category := s.selectRecords(raw)
+	if s.Shuffle {
+		rand.New(rand.NewPCG(uint64(turn), 0)).Shuffle(len(matches), func(i, j int) { matches[i], matches[j] = matches[j], matches[i] })
+	}
 	matches = matches[:min(len(matches), (n+999)/1000*1000)]
 	rows := [][]any{Headers[category]}
 	for _, m := range matches {
@@ -326,7 +336,11 @@ func (s *Server) selectRecords(raw []byte) ([]Record, string) {
 			continue
 		}
 		if len(terms) > 0 {
-			words := strings.Fields(plain(fmt.Sprintln(r.Cells...) + r.Hidden))
+			text := r.Hidden
+			if !s.Unindexed[category] {
+				text += " " + fmt.Sprintln(r.Cells...)
+			}
+			words := strings.Fields(plain(text))
 			if !slices.ContainsFunc(terms, func(t string) bool { return slices.Contains(words, t) }) { // OR, like the portal
 				continue
 			}

@@ -27,7 +27,9 @@ Administración General del Estado, a partir de las exportaciones de su propio b
 - **Límite de 2.000 filas**: el Portal recorta sin avisar las exportaciones más largas. La
   herramienta lee antes el total real y lo devuelve en `portal_total`, junto con
   `exported_rows` y `truncated`. Un resultado con `truncated: true` está incompleto y no
-  sirve para contar, sumar ni ordenar. Conviene acotar por departamento, año o texto.
+  sirve para contar, sumar ni ordenar. Conviene acotar por departamento, año o vigencia.
+- **Búsqueda por texto**: en retribuciones se consultan todos los años por separado. En
+  convenios puede intervenir el buscador del Portal, que no siempre localiza todas las filas.
 - **Filtro por departamento**: abarca los departamentos actuales y sus antecesores, pero
   omite los pocos registros que no pertenecen a ninguno de ellos.
 - **Retribuciones**: el texto del puesto indica si el importe corresponde a parte del año.

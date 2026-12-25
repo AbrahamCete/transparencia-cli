@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -17,7 +19,12 @@ type category struct {
 	description string
 	order       string // the portal's own sort order
 	narrow      string // filters that make a result smaller
-	columns     []column
+	byYear      bool   // a text search in a large set can be split into one export per year
+	// indexed says that the portal's own text search finds the words of the published columns.
+	// For the other categories it does not: "ministro" finds none of 337 salaries, and
+	// "telefonica" none of 5 authorisations.
+	indexed bool
+	columns []column
 }
 
 var (
@@ -28,6 +35,7 @@ var (
 		description: "Gross annual pay of senior posts (altos cargos)",
 		order:       `{"anyo":"DESC","tipo":"ASC","ministerio":"ASC"}`,
 		narrow:      "ministry, year, or query (--ministry, --year, --query)",
+		byYear:      true,
 		columns: []column{
 			{"position", "", []string{"altocargo"}}, {"body", "", []string{"organismo"}}, {"ministry", "", []string{"ministerio"}},
 			{"amount", "€", []string{"retribucion"}}, {"year", "", []string{"ano"}},
@@ -38,7 +46,8 @@ var (
 		title:       "Convenios y encomiendas",
 		description: "Agreements (convenios) and management assignments (encomiendas) of the central government",
 		order:       `{"historico":"ASC","rango":"ASC","tipo":"ASC","ministerio":"ASC"}`,
-		narrow:      "ministry, active, or query (--ministry, --active, --query)",
+		narrow:      "ministry and active (--ministry, --active), or by a query with a word that the portal's own search finds (--query)",
+		indexed:     true,
 		columns: []column{
 			{"title", "", []string{"titulo"}}, {"ministry", "", []string{"ministerio"}}, {"type", "", []string{"tipologia"}}, {"active", "", []string{"vigente"}},
 		},
@@ -48,7 +57,7 @@ var (
 		title:       "Actividad privada",
 		description: "Authorisations for private activities of former senior officials",
 		order:       `{"historico":"ASC","identificadorContenido":"DESC"}`,
-		narrow:      "ministry or query (--ministry, --query)",
+		narrow:      "ministry (--ministry)",
 		columns: []column{
 			{"name", "", []string{"nombre"}}, {"position", "", []string{"altocargo"}}, {"ministry", "", []string{"ministerio"}},
 			{"left", "", []string{"fechadecese"}},
@@ -61,7 +70,7 @@ var (
 		title:       "Indemnizaciones tras cese",
 		description: "Compensation of former senior officials after leaving office",
 		order:       `{"historico":"ASC"}`,
-		narrow:      "ministry or query (--ministry, --query)",
+		narrow:      "ministry (--ministry)",
 		columns: []column{
 			{"name", "", []string{"nombre"}}, {"ministry", "", []string{"ministerio"}}, {"position", "", []string{"cargo"}},
 			{"left", "", []string{"fechadecese"}}, {"start", "", []string{"fechainiciodepercepcion"}}, {"end", "", []string{"fechafindepercepcion"}},
@@ -99,23 +108,23 @@ func (c *Client) Categories(ctx context.Context) (*CategoriesResult, error) {
 
 // Salaries returns the pay of senior posts.
 func (c *Client) Salaries(ctx context.Context, q Query) (*Result[Salary], error) {
-	return run(ctx, c, catSalaries, q, func(r tableRow) (Salary, bool) {
+	return run(ctx, c, catSalaries, q, compareSalaries, func(sel selection, r tableRow) (Salary, bool) {
 		s := Salary{Position: r.text("position"), Body: r.text("body"), Ministry: r.text("ministry"), Amount: r.number("amount"), Year: r.year("year")}
-		return s, q.Year == 0 || s.Year != nil && *s.Year == q.Year
+		return s, sel.year == 0 || s.Year != nil && *s.Year == sel.year
 	})
 }
 
 // Agreements returns agreements and management assignments.
 func (c *Client) Agreements(ctx context.Context, q Query) (*Result[Agreement], error) {
-	return run(ctx, c, catAgreements, q, func(r tableRow) (Agreement, bool) {
+	return run(ctx, c, catAgreements, q, compareAgreements, func(sel selection, r tableRow) (Agreement, bool) {
 		a := Agreement{Title: r.text("title"), Ministry: r.text("ministry"), Type: r.text("type"), Active: r.yesNo("active")}
-		return a, q.Active == nil || a.Active != nil && *a.Active == *q.Active
+		return a, sel.active == nil || a.Active != nil && *a.Active == *sel.active
 	})
 }
 
 // RevolvingDoor returns authorisations for private activities after leaving office.
 func (c *Client) RevolvingDoor(ctx context.Context, q Query) (*Result[Authorisation], error) {
-	return run(ctx, c, catAuthorisations, q, func(r tableRow) (Authorisation, bool) {
+	return run(ctx, c, catAuthorisations, q, compareAuthorisations, func(_ selection, r tableRow) (Authorisation, bool) {
 		return Authorisation{
 			Name: r.text("name"), Position: r.text("position"), Ministry: r.text("ministry"), LeftOffice: r.date("left"),
 			Company: r.text("company"), AuthorisedDate: r.date("authorised"),
@@ -125,7 +134,7 @@ func (c *Client) RevolvingDoor(ctx context.Context, q Query) (*Result[Authorisat
 
 // Severance returns payments to former senior officials.
 func (c *Client) Severance(ctx context.Context, q Query) (*Result[Severance], error) {
-	return run(ctx, c, catSeverance, q, func(r tableRow) (Severance, bool) {
+	return run(ctx, c, catSeverance, q, compareSeverance, func(_ selection, r tableRow) (Severance, bool) {
 		return Severance{
 			Name: r.text("name"), Ministry: r.text("ministry"), Position: r.text("position"), LeftOffice: r.date("left"),
 			Start: r.date("start"), End: r.date("end"), Monthly: r.number("monthly"), Total: r.number("total"),
@@ -134,8 +143,10 @@ func (c *Client) Severance(ctx context.Context, q Query) (*Result[Severance], er
 }
 
 // run answers one query. decode also reports whether a row satisfies the filters that the
-// portal claims to have applied.
-func run[T any](ctx context.Context, c *Client, cat *category, q Query, decode func(tableRow) (T, bool)) (*Result[T], error) {
+// portal claims to have applied. compare must be a total order over all columns: the portal
+// returns rows with equal sort keys in another order each time, and pages of separate commands
+// have to fit together.
+func run[T any](ctx context.Context, c *Client, cat *category, q Query, compare func(a, b T) int, decode func(selection, tableRow) (T, bool)) (*Result[T], error) {
 	if err := q.validate(); err != nil {
 		return nil, err
 	}
@@ -167,55 +178,156 @@ func run[T any](ctx context.Context, c *Client, cat *category, q Query, decode f
 	if err != nil {
 		return nil, err
 	}
-	total, words := page.Total, foldWords(q.Text)
-	if total > ExportCap && len(words) > 0 {
-		var narrowed selection
-		if narrowed, page, src, err = c.narrow(ctx, sel, page, src, words); err != nil {
-			return nil, err
+	res.PortalTotal, res.BasePortalTotal = page.Total, page.Total
+
+	words, company := foldWords(q.Text), foldWords(q.Company)
+	split := false
+	if page.Total > ExportCap && len(words) > 0 {
+		switch {
+		case cat.byYear && sel.year == 0:
+			split = true
+		case cat.indexed:
+			narrowed, p, s, err := c.narrow(ctx, sel, page, src, words)
+			if err != nil {
+				return nil, err
+			}
+			if narrowed.term != "" {
+				warn(WarnPortalTextSearch, "The filters select %d records (base_portal_total), more than one export can hold, so the portal's own search for %q preselected %d of them (portal_total). The portal decides which records contain that word. Rows that its search does not find are left out, even if a published column has the word.", page.Total, narrowed.term, p.Total)
+			} else if p == nil {
+				warn(WarnPortalTextSearch, "The portal's own search finds none of the words of the query. That is not proof that no row has them, so the search was not used, and the words were only looked up in the exported rows.")
+				p, s = page, src
+			}
+			sel, page, src = narrowed, p, s
+			res.Filters.PortalTerm, res.PortalTotal = sel.term, page.Total
 		}
-		if narrowed.term != "" {
-			warn(WarnPortalTextSearch, "The filters select %d records, more than one export can hold, so the portal's own search for %q preselected %d of them. Rows that only match in the full document, and not in a published column, are left out.", total, narrowed.term, page.Total)
-		}
-		sel, res.Filters.PortalTerm, total = narrowed, narrowed.term, page.Total
 	}
-	res.PortalTotal = total
 	res.Sources = append(res.Sources, src)
 
-	var rows []T
-	if total > 0 {
-		var t *table
-		var mismatched int
-		company := foldWords(q.Company)
-		t, src, err = c.export(ctx, sel, total, func(r tableRow) error {
-			res.ExportedRows++
-			row, ok := decode(r)
+	load := func(ctx context.Context, sel selection, total int) (*part[T], error) {
+		p := &part[T]{sel: sel, total: total}
+		if total == 0 {
+			return p, nil
+		}
+		t, src, err := c.export(ctx, sel, total, func(r tableRow) error {
+			p.exported++
+			row, ok := decode(sel, r)
 			switch {
 			case !ok:
-				mismatched++
+				p.mismatched++
 			case containsWords(words, r.texts(cat.columns)...) && containsWords(company, value(r.text("company"))):
-				rows = append(rows, row)
+				p.rows = append(p.rows, row)
 			}
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		res.Sources = append(res.Sources, src)
-		if want := min(total, ExportCap); res.ExportedRows != want {
-			warn(WarnRowCount, "The portal announced %d records, so the export should have %d rows, but it has %d. The result may be incomplete.", total, want, res.ExportedRows)
-		}
-		if mismatched > 0 {
-			warn(WarnFilterMismatch, "%d exported rows do not satisfy the requested filters and were left out.", mismatched)
-		}
-		if t.unreadable > 0 {
-			warn(WarnUnreadable, "%d cells do not contain the expected figure, date, or yes/no value. They are null.", t.unreadable)
+		p.unreadable, p.sources = t.unreadable, []Source{src}
+		return p, nil
+	}
+	var parts []*part[T]
+	if split {
+		parts, err = loadYears(ctx, c, sel, load)
+	} else {
+		parts = make([]*part[T], 1)
+		parts[0], err = load(ctx, sel, page.Total)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var rows []T
+	var sum, mismatched, unreadable int
+	for _, p := range parts {
+		rows = append(rows, p.rows...)
+		sum += p.total
+		res.ExportedRows += p.exported
+		mismatched += p.mismatched
+		unreadable += p.unreadable
+		res.Sources = append(res.Sources, p.sources...)
+		res.Truncated = res.Truncated || p.exported < p.total
+		if want := min(p.total, ExportCap); p.exported != want {
+			scope := ""
+			if split {
+				scope = fmt.Sprintf(" for %d", p.sel.year)
+			}
+			warn(WarnRowCount, "The portal announced %d records%s, so the export should have %d rows, but it has %d. The result may be incomplete.", p.total, scope, want, p.exported)
 		}
 	}
-	if res.Truncated = total > res.ExportedRows; res.Truncated {
-		warn(WarnTruncated, "INCOMPLETE: the portal has %d records for these filters, but this result is based on only %d of them, because one export holds at most %d rows. Do not count, add up, or rank these rows as if they were all. Narrow the search by %s.", total, res.ExportedRows, ExportCap, cat.narrow)
+	if split {
+		// Records without a year in the range stay visible as missing. New records can make the
+		// sum larger than a cached total.
+		res.Truncated = res.Truncated || sum < res.PortalTotal
+		res.PortalTotal = max(res.PortalTotal, sum)
+		res.BasePortalTotal = res.PortalTotal
 	}
+	if mismatched > 0 {
+		warn(WarnFilterMismatch, "%d exported rows do not satisfy the requested filters and were left out.", mismatched)
+	}
+	if unreadable > 0 {
+		warn(WarnUnreadable, "%d cells do not contain the expected figure, date, or yes/no value. They are null.", unreadable)
+	}
+	if res.Truncated {
+		warn(WarnTruncated, "INCOMPLETE: the portal has %d records for these filters, but this result is based on only %d of them. One export holds at most %d rows. Do not count, add up, or rank these rows as if they were all. The portal chooses the exported rows, and its choice may vary between requests, so pages of this result may skip or repeat rows. Narrow the search by %s.", res.PortalTotal, res.ExportedRows, ExportCap, cat.narrow)
+	}
+	slices.SortFunc(rows, compare)
 	res.Page, res.Rows = paginate(rows, q.Limit, q.Offset)
 	return res, nil
+}
+
+// part is what one export contributes to a result.
+type part[T any] struct {
+	sel                              selection
+	total                            int // announced by the portal
+	exported, mismatched, unreadable int
+	rows                             []T // rows that match the query
+	sources                          []Source
+}
+
+const (
+	firstSalaryYear = 2013 // the first published year
+	yearWorkers     = 3    // years that are read at the same time; one can take several seconds
+)
+
+// loadYears reads a selection as one export per year, from the first published year to the
+// current one. The first failure stops the other years.
+func loadYears[T any](ctx context.Context, c *Client, sel selection, load func(context.Context, selection, int) (*part[T], error)) ([]*part[T], error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	parts := make([]*part[T], max(c.now().Year()-firstSalaryYear+1, 0))
+	loadYear := func(i int) error {
+		one := sel
+		one.year = firstSalaryYear + i
+		page, src, err := c.lookup(ctx, one)
+		if err != nil {
+			return err
+		}
+		p, err := load(ctx, one, page.Total)
+		if err != nil {
+			return err
+		}
+		p.sources = append([]Source{src}, p.sources...)
+		parts[i] = p
+		return nil
+	}
+	var next atomic.Int32
+	var wg sync.WaitGroup
+	for range yearWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := int(next.Add(1)) - 1; i < len(parts) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				if err := loadYear(i); err != nil {
+					cancel(err) // only the first cause counts
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	return parts, nil
 }
 
 func value(p *string) string {
@@ -241,7 +353,8 @@ const (
 
 // narrow lets the portal's text search preselect rows. That search joins several words with
 // OR, so it gets one word: the first one whose results fit in an export, or else the rarest.
-// The caller checks all words again. If no word helps, the selection stays as it is.
+// The caller checks all words again. If no word helps, the selection stays as it is. If the
+// portal finds none of the words, the returned page is nil.
 func (c *Client) narrow(ctx context.Context, sel selection, page *searchPage, src Source, words []string) (selection, *searchPage, Source, error) {
 	terms := slices.DeleteFunc(slices.Clone(words), func(w string) bool { return utf8.RuneCountInString(w) < minTermLength })
 	slices.SortStableFunc(terms, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
@@ -258,7 +371,7 @@ func (c *Client) narrow(ctx context.Context, sel selection, page *searchPage, sr
 		}
 		if p.Total == 0 { // an unknown word, or one that the portal does not index
 			if unknown++; unknown == len(terms) {
-				return trial, p, s, nil
+				return sel, nil, Source{}, nil
 			}
 			continue
 		}
@@ -272,23 +385,29 @@ func (c *Client) narrow(ctx context.Context, sel selection, page *searchPage, sr
 	return best, bestPage, bestSrc, nil
 }
 
-// export downloads the rows of a selection and streams them to visit.
+// export downloads the rows of a selection and streams them to visit. Only an export that can
+// be read completely, and that has the expected number of rows, stays in the cache.
 func (c *Client) export(ctx context.Context, sel selection, total int, visit func(tableRow) error) (*table, Source, error) {
 	label := "the export of " + sel.cat.portal
 	path, err := sel.exportPath(total)
 	if err != nil {
 		return nil, Source{}, err
 	}
-	p, cached, err := c.fetch(ctx, path, label, maxExportBytes, func(ctx context.Context, body []byte) ([]byte, error) {
+	p, cached, err := c.fetchIf(ctx, path, label, maxExportBytes, func(ctx context.Context, body []byte) ([]byte, bool, error) {
 		inner, err := unwrapExport(ctx, body)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		wb, err := openWorkbook(ctx, inner)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return inner, wb.verify(ctx, exportSheet)
+		if err := wb.verify(ctx, exportSheet); err != nil {
+			return nil, false, err
+		}
+		rows := 0
+		_, err = readExport(ctx, inner, sel.cat.columns, func(tableRow) error { rows++; return nil })
+		return inner, rows == min(total, ExportCap), err
 	})
 	if err != nil {
 		return nil, Source{}, err

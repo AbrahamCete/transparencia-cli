@@ -113,9 +113,11 @@ type Filters struct {
 type Coverage struct {
 	// PortalTotal is the number of records that the portal reports for the filters that it
 	// applies itself: ministry, year, active, and portal_search_term.
-	PortalTotal  int  `json:"portal_total"`
-	ExportedRows int  `json:"exported_rows"`
-	Truncated    bool `json:"truncated"`
+	PortalTotal int `json:"portal_total"`
+	// BasePortalTotal is the same number before the preselection by portal_search_term.
+	BasePortalTotal int  `json:"base_portal_total"`
+	ExportedRows    int  `json:"exported_rows"`
+	Truncated       bool `json:"truncated"`
 }
 
 // Result is a page of rows of one category.

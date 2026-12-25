@@ -211,6 +211,14 @@ func (c *Client) send(ctx context.Context, path, label string) (*http.Response, 
 // fetch returns what transform makes of a response, through the in-process cache. transform
 // has to validate the body: its result is cached unless it returns an error.
 func (c *Client) fetch(ctx context.Context, path, label string, limit int64, transform func(context.Context, []byte) ([]byte, error)) (payload, bool, error) {
+	return c.fetchIf(ctx, path, label, limit, func(ctx context.Context, body []byte) ([]byte, bool, error) {
+		body, err := transform(ctx, body)
+		return body, true, err
+	})
+}
+
+// fetchIf is fetch for a transform that also reports whether its result may be cached.
+func (c *Client) fetchIf(ctx context.Context, path, label string, limit int64, transform func(context.Context, []byte) ([]byte, bool, error)) (payload, bool, error) {
 	return c.cache.get(ctx, path, func(ctx context.Context) (payload, error) {
 		resp, err := c.open(ctx, path, label)
 		if err != nil {
@@ -221,13 +229,14 @@ func (c *Client) fetch(ctx context.Context, path, label string, limit int64, tra
 			return payload{}, &UpstreamError{Message: "Portal de la Transparencia returned an unexpected content encoding for " + label}
 		}
 		body, err := readAllCapped(resp.Body, resp.ContentLength, limit)
+		keep := false
 		if err == nil {
-			body, err = transform(ctx, body)
+			body, keep, err = transform(ctx, body)
 		}
 		if err != nil {
 			return payload{}, readError(ctx, err, label)
 		}
-		return payload{body: body, fetchedAt: c.now()}, nil
+		return payload{body: body, fetchedAt: c.now(), uncacheable: !keep}, nil
 	})
 }
 

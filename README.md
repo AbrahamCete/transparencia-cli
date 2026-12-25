@@ -71,7 +71,8 @@ the true number from the search page before every export, and each result states
 
 - `portal_total`: the records that the portal reports for the filters that it applies itself
   (`--ministry`, `--year`, `--active`, and `portal_search_term`);
-- `exported_rows`: the rows that the export really had;
+- `base_portal_total`: the same number before the preselection by `portal_search_term`;
+- `exported_rows`: the rows that the exports really had;
 - `truncated`: `true` if rows are missing. The `truncated` warning then says how to narrow the
   search. Do not count, add up, or rank the rows of a truncated result.
 
@@ -80,16 +81,24 @@ warning. If the portal ignores a filter, the command fails instead of returning 
 
 To get complete results:
 
-- `salaries`: use `--year`, or `--ministry`. The foreign ministry has 2,672 rows, so it needs
-  both.
+- `salaries`: use `--year`, `--ministry`, or `--query`. The foreign ministry has 2,672 rows, so
+  it also needs `--year` or `--query`. If the other filters select more than 2,000 records, a
+  search with `--query` and without `--year` reads one export per year since 2013 and joins them.
 - `agreements`: use `--ministry` with `--active`. The interior ministry has 2,214 active
-  agreements, so it also needs `--query`.
+  agreements, so it also needs a `--query` with a word that the portal's own search finds.
 - `revolving-door` and `severance` always fit in one export.
 
 `total_matched` counts the rows after `--query` and `--company`, which the tool applies to the
-exported rows. If the other filters select more than 2,000 records, the portal's own search
+exported rows. If the other filters select more than 2,000 agreements, the portal's own search
 first preselects them by one word of `--query`. That word is in `portal_search_term`, and a
-`portal_text_search` warning explains it.
+`portal_text_search` warning explains it: rows that the portal's search does not find are left
+out. If it finds none of the words, that is not proof that no row has them. The result is then
+based on the first 2,000 rows and has `truncated: true`. The other categories never use the
+portal's search, because it does not cover their published columns reliably.
+
+Rows are sorted by all columns, so the pages of a complete result fit together even if they come
+from separate commands. The portal chooses the rows of a truncated export, and its choice may
+vary between requests, so pages of a truncated result may skip or repeat rows.
 
 ## Read the data correctly
 
@@ -145,11 +154,13 @@ in a 1 MiB queue, so the largest request that the server accepts is slightly und
 - Only `GET` requests to one origin over HTTP/1.1, with an honest `User-Agent` and no cookies.
   Redirects must keep the same origin, path, and query.
 - A command makes two requests: a search page of about 0.6 MB and an export of up to 0.13 MB.
-  `--ministry` adds one page, and the search in large sets adds up to four.
+  `--ministry` adds one page, and the search in many agreements adds up to four. `salaries` with
+  `--query` in a large set makes two requests per year, about 30 in total and three at a time.
+  It usually takes 15 to 40 seconds.
 - One retry, only after HTTP `503`, and only if `Retry-After` is absent or at most five
   seconds. Nothing else is retried.
 - Results stay in memory for 30 minutes (at most 64 entries and 32 MiB). `cached` in `sources`
-  shows when no request was made.
+  shows when no request was made. An export with an unexpected number of rows is not kept.
 - An export is a ZIP file that contains an XLSX file, which is a ZIP file too. Both layers have
   limits. Outer file: 4 MiB, 8 entries, and 8 MiB unpacked. Workbook: 64 entries, 16 MiB per
   sheet, 8 MiB of shared strings, 10,000 rows, 8 KiB per cell, 64 KiB and 128 attributes per
@@ -163,7 +174,7 @@ in a 1 MiB queue, so the largest request that the server accepts is slightly und
 gofmt -l .
 go vet ./...
 go test -race -cover -count=1 ./...
-TRANSPARENCIA_LIVE=1 go test -v -count=1 -run TestLive ./...   # about 30 requests
+TRANSPARENCIA_LIVE=1 go test -v -count=1 -run TestLive ./...   # about 100 requests
 ```
 
 ## Licences

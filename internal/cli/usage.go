@@ -73,13 +73,17 @@ var commandHelp = map[string]string{
 		"Gross annual pay of senior posts in euros. The portal publishes posts, not names. The text of\n" +
 		"a post says if the amount covers only part of a year.\n\n" +
 		"  --year <yyyy>        Year of the pay, 2013 or later\n" + searchHelp + capHelp +
-		"Without --ministry or --year the result is always truncated. The foreign ministry alone\n" +
-		"has more rows than one export, so add --year to it.\n",
+		"Without --ministry, --year, or --query the result is always truncated. The foreign ministry\n" +
+		"alone has more rows than one export, so add --year or --query to it. If the other filters\n" +
+		"select more than 2,000 rows, --query reads one export per year. That is complete, but it takes\n" +
+		"about 30 requests; use a longer --timeout if the portal is slow.\n",
 	"agreements": "Usage: transparencia agreements [--ministry <name>] [--active] [--query <words>]\n" +
 		"Agreements and management assignments of the central government.\n\n" +
 		"  --active             Only active agreements; --active=false for the others (default: both)\n" + searchHelp + capHelp +
 		"If the filters select more rows, the portal's own search preselects them by one word of\n" +
-		"--query (portal_search_term).\n",
+		"--query (portal_search_term), and base_portal_total has their number before that. Rows that\n" +
+		"the portal's search does not find are left out. If it finds none of the words, the result is\n" +
+		"truncated instead of empty: narrow it by --ministry and --active.\n",
 	"revolving-door": "Usage: transparencia revolving-door [--ministry <name>] [--company <words>] [--query <words>]\n" +
 		"Authorisations that former senior officials received for private activities.\n\n" +
 		"  --company <words>    Whole words in the company or activity\n" + searchHelp + capHelp,

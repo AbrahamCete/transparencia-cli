@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -130,4 +132,46 @@ func TestLiveMinistriesAndCategories(t *testing.T) {
 	for _, info := range res.Categories {
 		t.Logf("%d ministries; %s: %d records", len(list.Ministries), info.PortalCategory, info.PortalTotal)
 	}
+}
+
+// TestLiveSalaryQueryMatchesTheSumOfAllYears compares a search over all years with one search
+// per year. The portal's own text search finds nothing for these words.
+func TestLiveSalaryQueryMatchesTheSumOfAllYears(t *testing.T) {
+	c, ctx := newLive(t)
+	var sum atomic.Int64
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, yearWorkers)
+	for year := firstSalaryYear; year <= time.Now().Year(); year++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			res, err := c.Salaries(ctx, Query{Text: "ministro", Year: year, Limit: 1})
+			if err != nil || res.Truncated {
+				t.Errorf("%d: %+v, %v", year, res, err)
+				return
+			}
+			sum.Add(int64(res.TotalMatched))
+		}()
+	}
+	wg.Wait()
+	// A new client shares nothing with the searches by year.
+	res, err := NewClient().Salaries(ctx, Query{Text: "ministro", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d matches, sum of the years %d, %+v", res.TotalMatched, sum.Load(), res.Coverage)
+	if int64(res.TotalMatched) != sum.Load() || res.TotalMatched < 337 || res.Truncated || res.PortalTotal < 9_185 || res.PortalTotal != res.ExportedRows {
+		t.Errorf("%d matches, sum of the years %d, %+v", res.TotalMatched, sum.Load(), res.Coverage)
+	}
+}
+
+func TestLiveSalaryQueryOfALargeMinistry(t *testing.T) {
+	c, ctx := newLive(t)
+	res, err := c.Salaries(ctx, Query{Text: "embajador", Ministry: "Asuntos Exteriores", Limit: 1})
+	if err != nil || res.Truncated || res.TotalMatched < 2_130 || res.PortalTotal != res.ExportedRows {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	t.Logf("%d matches, %+v", res.TotalMatched, res.Coverage)
 }

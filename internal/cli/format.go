@@ -111,6 +111,9 @@ func renderResult[T any](h *humanWriter, r *portal.Result[T], row func(*humanWri
 		state = "INCOMPLETE"
 	}
 	h.line("Portal total: %d  Exported: %d (%s)", r.PortalTotal, r.ExportedRows, state)
+	if term := r.Filters.PortalTerm; term != "" {
+		h.line("Preselected by the portal's own search for \"%s\" from %d records", term, r.BasePortalTotal)
+	}
 	if m := r.Filters.Ministry; m != nil {
 		h.line("Ministry: %s", m.Name)
 	}

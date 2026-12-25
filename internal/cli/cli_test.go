@@ -81,7 +81,9 @@ func TestHumanOutput(t *testing.T) {
 	}{
 		{"categories", []string{"salaries          2406 records (needs filters for a complete result)", "severance            2 records: ", "contratos: "}},
 		{"ministries", []string{"Ministerio de Igualdad [E05071601]", "[E04585801, E05023901]"}},
-		{"salaries --limit 1", []string{"Portal total: 2406  Exported: 2000 (INCOMPLETE)", "Warning [truncated]: INCOMPLETE", "Next page: --offset 1", "2025     95943.96 EUR  PRESIDENTE DEL GOBIERNO"}},
+		{"salaries --limit 1", []string{"Portal total: 2406  Exported: 2000 (INCOMPLETE)", "Warning [truncated]: INCOMPLETE", "Next page: --offset 1", "2025     60000.00 EUR  EMBAJADOR EN PAÍS 0 "}},
+		{"salaries --query presidente", []string{"Portal total: 2406  Exported: 2406 (complete)", "2025     95943.96 EUR  PRESIDENTE DEL GOBIERNO"}},
+		{"agreements --query malaga --limit 1", []string{"Portal total: 9  Exported: 9 (complete)", "Preselected by the portal's own search for \"malaga\" from 2104 records"}},
 		{"salaries --ministry igualdad", []string{"Exported: 2 (complete)", "Ministry: Ministerio de Igualdad", "2024              N/A  Secretaria de Estado"}},
 		{"agreements --ministry igualdad", []string{"[Convenio; active] CONVENIO CON LA UNIVERSIDAD", "[Convenio; not active] CONVENIO DE 2015"}},
 		{"revolving-door --company telefonica --limit 1", []string{"Matched: 2", "2025-02-25  EJEMPLO UNO, ANA: Miembro del Consejo Asesor", "on 2024-12-04"}},
@@ -113,7 +115,7 @@ func TestTruncationIsVisibleInJSON(t *testing.T) {
 func TestEveryFlagReachesTheQuery(t *testing.T) {
 	h := newHarness(t)
 	for _, tt := range []struct{ args, want string }{
-		{"salaries --ministry exteriores --year 2025 --limit 1 --offset 7", `"gross_annual_pay_eur": 60007`},
+		{"salaries --ministry exteriores --year 2025 --limit 1 --offset 7", `"gross_annual_pay_eur": 60104`},
 		{"salaries --year 2025 --query policia", `"total_matched": 0`},
 		{"salaries --year 2024 --query policia", `"total_matched": 1`},
 		{"agreements --ministry igualdad --active", `"portal_total": 2`},

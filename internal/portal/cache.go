@@ -11,6 +11,8 @@ import (
 type payload struct {
 	body      []byte
 	fetchedAt time.Time
+	// uncacheable marks a readable but suspicious body, which only its requesters receive.
+	uncacheable bool
 }
 
 type cacheEntry struct {
@@ -53,7 +55,8 @@ func newBodyCache(ttl time.Duration, maxItems, maxBytes int, now func() time.Tim
 }
 
 // get returns the cached payload for key or loads it once for all concurrent callers.
-// load must validate the body: whatever it returns without an error is cached.
+// load must validate the body: whatever it returns without an error is cached, unless it is
+// marked as uncacheable.
 func (c *bodyCache) get(ctx context.Context, key string, load loadFunc) (p payload, cached bool, err error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -94,7 +97,7 @@ func (c *bodyCache) lead(ctx context.Context, key string, call *inflightCall, lo
 	defer func() {
 		c.mu.Lock()
 		delete(c.inflight, key)
-		if !call.abandoned && call.err == nil {
+		if !call.abandoned && call.err == nil && !call.payload.uncacheable {
 			c.putLocked(key, call.payload)
 		}
 		c.mu.Unlock()

@@ -312,7 +312,7 @@ func textProp(description string) props {
 
 func listTools() []toolDefinition {
 	ro := toolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true}
-	const caveats = " One export of the portal holds at most 2,000 rows: if truncated is true, the rows are NOT the complete set, so narrow the filters and never count, add up, or rank them. portal_total is the true number of records. Always read the warnings array. Missing values are null, never 0."
+	const caveats = " One export of the portal holds at most 2,000 rows: if truncated is true, the rows are NOT the complete set, so narrow the filters and never count, add up, or rank them. portal_total is the true number of records, and base_portal_total the number before the portal's own text search preselected them. Always read the warnings array. Missing values are null, never 0."
 	const purpose = " The portal publishes these records for the public scrutiny of public office. Use them for that purpose, not to build profiles of individuals."
 	search := func(extra props) props {
 		p := withPaging(props{
@@ -327,7 +327,7 @@ func listTools() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "transparencia_salaries",
-			Description: "Gross annual pay in euros of the senior posts (altos cargos) of the Spanish central government, by post, body, ministry, and year. There are no names of persons. The text of a post says if the amount covers only part of a year. Pass ministry or year: without them the result is truncated." + caveats,
+			Description: "Gross annual pay in euros of the senior posts (altos cargos) of the Spanish central government, by post, body, ministry, and year. There are no names of persons. The text of a post says if the amount covers only part of a year. Pass ministry, year, or query: without them the result is truncated. A query without a year reads every year and can take up to a minute." + caveats,
 			InputSchema: objectSchema([]string{}, search(props{
 				"year": props{"type": "integer", "minimum": portal.MinYear, "maximum": portal.MaxYear, "description": "Year of the pay, 2013 or later."},
 			})),
