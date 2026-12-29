@@ -8,20 +8,23 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
 	"github.com/AbrahamCete/transparencia-cli/internal/safe"
 )
 
 // App encapsulates CLI dependencies for testable execution.
 type App struct {
 	Version string
-	Client  *portal.Client
+	Portal  *portal.Client // active publicity
+	RPT     *rpt.Client    // job catalogue
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer
-	RunMCP  func(ctx context.Context, client *portal.Client, in io.Reader, out io.Writer) error
+	RunMCP  func(ctx context.Context, portalClient *portal.Client, rptClient *rpt.Client, in io.Reader, out io.Writer) error
 }
 
 // Run executes the CLI command and returns a stable exit code (0/1/2/3).
@@ -54,6 +57,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runRevolvingDoor(ctx, rest)
 	case "severance":
 		return a.runSeverance(ctx, rest)
+	case "rpt":
+		return a.runRPT(ctx, rest)
 	}
 	return a.usageError(ctx, EffectiveHumanFlag(args), fmt.Sprintf("unknown command %s (run 'transparencia help' for usage)", safe.QuoteInput(cmd)))
 }
@@ -70,6 +75,11 @@ func (a *App) writeText(ctx context.Context, human bool, text string) int {
 }
 
 func (a *App) runHelp(ctx context.Context, args []string) int {
+	if len(args) == 2 { // a subcommand, such as "rpt search"
+		if topic := strings.Join(args, " "); commandHelp[topic] != "" {
+			args = []string{topic}
+		}
+	}
 	switch {
 	case len(args) == 0:
 		return a.writeText(ctx, false, usageText)
@@ -104,7 +114,7 @@ func (a *App) runMCP(ctx context.Context, args []string) int {
 	if a.RunMCP == nil {
 		return writeError(ctx, a.Stderr, false, errors.New("MCP server runner is not configured"))
 	}
-	if err := a.RunMCP(ctx, a.Client, a.Stdin, a.Stdout); err != nil {
+	if err := a.RunMCP(ctx, a.Portal, a.RPT, a.Stdin, a.Stdout); err != nil {
 		return writeError(ctx, a.Stderr, false, err)
 	}
 	return ExitOK
@@ -118,6 +128,9 @@ type command struct {
 	ints      []intFlag
 	human     bool
 	timeout   time.Duration
+	operand   string // name of the positional argument, or ""
+	optional  bool   // the positional argument can be absent
+	argument  string
 }
 
 type intFlag struct {
@@ -187,8 +200,16 @@ func (c *command) parse(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) > 0 {
-		return &portal.ValidationError{Message: fmt.Sprintf("%s does not accept positional arguments (run 'transparencia help %s')", c.fs.Name(), c.fs.Name())}
+	switch name := c.fs.Name(); {
+	case c.operand == "" && len(pos) > 0:
+		return &portal.ValidationError{Message: fmt.Sprintf("%s does not accept positional arguments (run 'transparencia help %s')", name, name)}
+	case c.optional && len(pos) == 0:
+	case c.optional && (len(pos) > 1 || strings.TrimSpace(pos[0]) == ""):
+		return &portal.ValidationError{Message: fmt.Sprintf("%s accepts at most one %s (run 'transparencia help %s')", name, c.operand, name)}
+	case c.operand != "" && len(pos) != 1:
+		return &portal.ValidationError{Message: fmt.Sprintf("%s requires exactly one %s (run 'transparencia help %s')", name, c.operand, name)}
+	case c.operand != "":
+		c.argument = pos[0]
 	}
 	if c.valFlags["--timeout"] && c.timeout <= 0 {
 		return &portal.ValidationError{Message: "--timeout must be greater than 0"}
@@ -200,7 +221,7 @@ func (c *command) parse(args []string) error {
 		if *f.dst, err = parseStrictBase10Int(f.raw, f.name); err != nil {
 			return err
 		}
-		if *f.dst == 0 && f.name != "limit" && f.name != "offset" {
+		if *f.dst == 0 && f.name == "year" {
 			return &portal.ValidationError{Message: fmt.Sprintf("--%s must be a year such as 2025", f.name)}
 		}
 	}
@@ -252,7 +273,7 @@ func (a *App) runCategories(ctx context.Context, args []string) int {
 	if err := c.parse(args); err != nil {
 		return writeError(ctx, a.Stderr, c.human, err)
 	}
-	return runQuery(ctx, a, c, a.Client.Categories, renderCategories)
+	return runQuery(ctx, a, c, a.Portal.Categories, renderCategories)
 }
 
 func (a *App) runMinistries(ctx context.Context, args []string) int {
@@ -260,32 +281,32 @@ func (a *App) runMinistries(ctx context.Context, args []string) int {
 	if err := c.parse(args); err != nil {
 		return writeError(ctx, a.Stderr, c.human, err)
 	}
-	return runQuery(ctx, a, c, a.Client.Ministries, renderMinistries)
+	return runQuery(ctx, a, c, a.Portal.Ministries, renderMinistries)
 }
 
 func (a *App) runSalaries(ctx context.Context, args []string) int {
 	var q portal.Query
 	c := newSearch("salaries", args, &q)
 	c.integer(&q.Year, "year")
-	return runSearch(ctx, a, c, args, &q, a.Client.Salaries, salaryRow)
+	return runSearch(ctx, a, c, args, &q, a.Portal.Salaries, salaryRow)
 }
 
 func (a *App) runAgreements(ctx context.Context, args []string) int {
 	var q portal.Query
 	c := newSearch("agreements", args, &q)
 	c.optionalBoolean(&q.Active, "active")
-	return runSearch(ctx, a, c, args, &q, a.Client.Agreements, agreementRow)
+	return runSearch(ctx, a, c, args, &q, a.Portal.Agreements, agreementRow)
 }
 
 func (a *App) runRevolvingDoor(ctx context.Context, args []string) int {
 	var q portal.Query
 	c := newSearch("revolving-door", args, &q)
 	c.text(&q.Company, "company")
-	return runSearch(ctx, a, c, args, &q, a.Client.RevolvingDoor, authorisationRow)
+	return runSearch(ctx, a, c, args, &q, a.Portal.RevolvingDoor, authorisationRow)
 }
 
 func (a *App) runSeverance(ctx context.Context, args []string) int {
 	var q portal.Query
 	c := newSearch("severance", args, &q)
-	return runSearch(ctx, a, c, args, &q, a.Client.Severance, severanceRow)
+	return runSearch(ctx, a, c, args, &q, a.Portal.Severance, severanceRow)
 }

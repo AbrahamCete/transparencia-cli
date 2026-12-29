@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
 	"github.com/AbrahamCete/transparencia-cli/internal/safe"
 )
 
@@ -29,7 +30,7 @@ const (
 	maxRequestIDBytes           = 1024 // Maximum raw JSON-RPC wire id token bytes
 	maxConcurrentToolCalls      = 4
 	maxInflightToolCalls        = 16
-	defaultToolTimeout          = portal.DefaultTimeout
+	defaultToolTimeout          = max(portal.DefaultTimeout, rpt.DefaultTimeout)
 	eofDrainTimeout             = defaultToolTimeout + 5*time.Second // piped one-shot calls keep their response
 	defaultWriteProgressTimeout = 5 * time.Second
 	writeChunkBytes             = 32 << 10 // unit of forward progress for the write watchdog
@@ -61,9 +62,15 @@ var (
 	errIngressQueueLimit = errors.New("frame exceeds ingress queue byte budget")
 )
 
+// Clients are the sources of the tools. A nil client is replaced by one for the official origin.
+type Clients struct {
+	Portal *portal.Client // active publicity
+	RPT    *rpt.Client    // job catalogue
+}
+
 // ServeStdio runs a strictly read-only MCP JSON-RPC 2.0 server over stdin/stdout.
-func ServeStdio(ctx context.Context, client *portal.Client, version string, stdin io.Reader, stdout io.Writer) error {
-	return serveStdio(ctx, client, version, stdin, stdout, defaultServeOptions())
+func ServeStdio(ctx context.Context, clients Clients, version string, stdin io.Reader, stdout io.Writer) error {
+	return serveStdio(ctx, clients, version, stdin, stdout, defaultServeOptions())
 }
 
 type boundedEscapeBuffer struct {
@@ -222,9 +229,12 @@ func (q *ingressQueue) pop(ctx context.Context) (readEvent, bool, bool) {
 	}
 }
 
-func serveStdio(ctx context.Context, client *portal.Client, version string, stdin io.Reader, stdout io.Writer, opts serveOptions) error {
-	if client == nil {
-		client = portal.NewClient()
+func serveStdio(ctx context.Context, clients Clients, version string, stdin io.Reader, stdout io.Writer, opts serveOptions) error {
+	if clients.Portal == nil {
+		clients.Portal = portal.NewClient()
+	}
+	if clients.RPT == nil {
+		clients.RPT = rpt.NewClient()
 	}
 	if version == "" {
 		version = "dev"
@@ -893,6 +903,18 @@ func serveStdio(ctx context.Context, client *portal.Client, version string, stdi
 				continue
 			}
 
+			// Invalid calls are answered here, so they need no capacity and never wait.
+			run, invalid := prepareToolCall(idRaw, env.params)
+			if invalid != nil {
+				if err := sendReserved(*invalid); err != nil {
+					if werr := shutdown(0); werr != nil {
+						return werr
+					}
+					return err
+				}
+				continue
+			}
+
 			inflightMu.Lock()
 			if inflightTools >= maxInflightToolCalls {
 				inflightMu.Unlock()
@@ -914,7 +936,6 @@ func serveStdio(ctx context.Context, client *portal.Client, version string, stdi
 			inflightMu.Unlock()
 
 			idCopy := append(json.RawMessage(nil), idRaw...)
-			paramsCopy := append(json.RawMessage(nil), env.params...)
 
 			wg.Add(1)
 			go func() {
@@ -930,10 +951,9 @@ func serveStdio(ctx context.Context, client *portal.Client, version string, stdi
 						releaseID()
 					}
 				}()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-reqCtx.Done():
+				slot := &workerSlot{sem: sem}
+				defer slot.Release()
+				if slot.Acquire(reqCtx) != nil {
 					if !clientCanceled.Load() && sessionCtx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
 						if err := sendWithLifecycle(toolJSONResponse(idCopy, map[string]any{
 							"error": map[string]any{
@@ -946,7 +966,7 @@ func serveStdio(ctx context.Context, client *portal.Client, version string, stdi
 					}
 					return
 				}
-				resp := handleToolCall(reqCtx, client, idCopy, paramsCopy, opts.maxResponseBytes)
+				resp := runToolCall(rpt.WithSlot(reqCtx, slot), clients, idCopy, run, opts.maxResponseBytes)
 				if clientCanceled.Load() || sessionCtx.Err() != nil {
 					return
 				}
@@ -976,6 +996,32 @@ func serveStdio(ctx context.Context, client *portal.Client, version string, stdi
 				return err
 			}
 		}
+	}
+}
+
+// workerSlot is one of the slots for concurrent tool calls. Only the goroutine of its call
+// uses it.
+type workerSlot struct {
+	sem  chan struct{}
+	held bool
+}
+
+// Acquire waits for a slot.
+func (s *workerSlot) Acquire(ctx context.Context) error {
+	select {
+	case s.sem <- struct{}{}:
+		s.held = true
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Release frees the slot if it is held.
+func (s *workerSlot) Release() {
+	if s.held {
+		s.held = false
+		<-s.sem
 	}
 }
 

@@ -16,8 +16,8 @@ const (
 	MaxYear        = 2100
 )
 
-// validate checks a query before any network I/O.
-func (q Query) validate() error {
+// Validate checks a query before any network I/O.
+func (q Query) Validate() error {
 	switch {
 	case q.Limit < 1 || q.Limit > MaxLimit:
 		return &ValidationError{Message: fmt.Sprintf("limit must be between 1 and %d", MaxLimit)}

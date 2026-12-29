@@ -15,6 +15,8 @@ import (
 
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
 	"github.com/AbrahamCete/transparencia-cli/internal/portaltest"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpttest"
 )
 
 type rpcTestError struct {
@@ -63,9 +65,11 @@ func byID(resps []rpcTestResp, id string) *rpcTestResp {
 	return nil
 }
 
-// blockableServer is the fake server with a gate that tests can close.
+// blockableServer is the fake of the active publicity with a gate that tests can close,
+// together with a fake of the job catalogue.
 type blockableServer struct {
 	*portaltest.Server
+	rpt     *rpttest.Server
 	mu      sync.Mutex
 	gate    chan struct{}
 	blocked chan struct{}
@@ -73,7 +77,7 @@ type blockableServer struct {
 
 func newMock(t *testing.T) *blockableServer {
 	t.Helper()
-	m := &blockableServer{Server: portaltest.New(t)}
+	m := &blockableServer{Server: portaltest.New(t), rpt: rpttest.New(t)}
 	m.Before = func(_ http.ResponseWriter, r *http.Request) bool {
 		m.mu.Lock()
 		gate, blocked := m.gate, m.blocked
@@ -101,8 +105,11 @@ func (m *blockableServer) block() (blocked <-chan struct{}, release func()) {
 	return m.blocked, sync.OnceFunc(func() { close(gate) })
 }
 
-func (m *blockableServer) client() *portal.Client {
-	return portal.NewClient(portal.WithBaseURL(m.URL), portal.WithRetryDelay(0))
+func (m *blockableServer) clients() Clients {
+	return Clients{
+		Portal: portal.NewClient(portal.WithBaseURL(m.URL), portal.WithRetryDelay(0)),
+		RPT:    rpt.NewClient(rpt.WithBaseURL(m.rpt.URL), rpt.WithRetryDelay(0)),
+	}
 }
 
 const agreementsCall = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"transparencia_agreements","arguments":{"limit":500}}}`
@@ -117,7 +124,7 @@ func runMCP(t *testing.T, m *blockableServer, opts serveOptions, lines ...string
 	t.Helper()
 	input := strings.Join(lines, "\n") + "\n"
 	var out bytes.Buffer
-	err := serveStdio(context.Background(), m.client(), "0.1.0", strings.NewReader(input), &out, opts)
+	err := serveStdio(context.Background(), m.clients(), "0.1.0", strings.NewReader(input), &out, opts)
 	return parseResponses(t, out.Bytes()), err
 }
 
@@ -178,7 +185,8 @@ func TestHandshakeAndToolsList(t *testing.T) {
 	if err := json.Unmarshal(listResp.Result, &listResult); err != nil {
 		t.Fatalf("tools/list result: %v", err)
 	}
-	wantNames := []string{"transparencia_salaries", "transparencia_agreements", "transparencia_revolving_door", "transparencia_severance"}
+	wantNames := []string{"transparencia_salaries", "transparencia_agreements", "transparencia_revolving_door", "transparencia_severance",
+		"transparencia_rpt_search_posts", "transparencia_rpt_get_post", "transparencia_rpt_vacancy_summary", "transparencia_rpt_explain_key"}
 	if len(listResult.Tools) != len(wantNames) {
 		t.Fatalf("tools count = %d, want %d", len(listResult.Tools), len(wantNames))
 	}
@@ -325,7 +333,7 @@ func TestDuplicateActiveIDCollisionAndLateCompletion(t *testing.T) {
 	outW := &chanWriter{ch: make(chan []byte, 64)}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveStdio(context.Background(), m.client(), "0.1.0", inR, outW, opts)
+		done <- serveStdio(context.Background(), m.clients(), "0.1.0", inR, outW, opts)
 	}()
 	writeLine := func(s string) {
 		if _, err := io.WriteString(inW, s+"\n"); err != nil {
@@ -392,7 +400,7 @@ func TestEOFDrainTimeoutIsReportedWithoutPanic(t *testing.T) {
 	outW := &chanWriter{ch: make(chan []byte, 64)}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveStdio(context.Background(), m.client(), "0.1.0", inR, outW, opts)
+		done <- serveStdio(context.Background(), m.clients(), "0.1.0", inR, outW, opts)
 	}()
 	writeLine := func(s string) {
 		if _, err := io.WriteString(inW, s+"\n"); err != nil {
@@ -434,7 +442,7 @@ func TestWireControlEscapingAndFrameCaps(t *testing.T) {
 		agreementsCall,
 	}
 	var out bytes.Buffer
-	err := serveStdio(context.Background(), m.client(), "0.1.0", strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, opts)
+	err := serveStdio(context.Background(), m.clients(), "0.1.0", strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, opts)
 	if err != nil {
 		t.Fatalf("serveStdio: %v", err)
 	}
@@ -455,7 +463,7 @@ func TestWireControlEscapingAndFrameCaps(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"ping"}`,
 	}, "\n") + "\n"
 	var out2 bytes.Buffer
-	if err := serveStdio(context.Background(), m.client(), "0.1.0", strings.NewReader(in), &out2, opts); err != nil {
+	if err := serveStdio(context.Background(), m.clients(), "0.1.0", strings.NewReader(in), &out2, opts); err != nil {
 		t.Fatalf("serveStdio oversized frame: %v", err)
 	}
 	resps := parseResponses(t, out2.Bytes())
@@ -481,7 +489,7 @@ func TestWireControlEscapingAndFrameCaps(t *testing.T) {
 		`{"jsonrpc":"2.0","id":6,"method":"ping"}`,
 	}, "\n") + "\n"
 	var out3 bytes.Buffer
-	if err := serveStdio(context.Background(), m.client(), "0.1.0", strings.NewReader(inMid), &out3, opts); err != nil {
+	if err := serveStdio(context.Background(), m.clients(), "0.1.0", strings.NewReader(inMid), &out3, opts); err != nil {
 		t.Fatalf("serveStdio ingress overflow: %v", err)
 	}
 	resps3 := parseResponses(t, out3.Bytes())
@@ -548,7 +556,7 @@ func TestNotificationCancellation(t *testing.T) {
 	inR, inW := io.Pipe()
 	outW := &chanWriter{ch: make(chan []byte, 64)}
 	done := make(chan error, 1)
-	go func() { done <- serveStdio(context.Background(), m.client(), "0.1.0", inR, outW, opts) }()
+	go func() { done <- serveStdio(context.Background(), m.clients(), "0.1.0", inR, outW, opts) }()
 	writeLine := func(s string) {
 		if _, err := io.WriteString(inW, s+"\n"); err != nil {
 			t.Fatalf("write stdin: %v", err)

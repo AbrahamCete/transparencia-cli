@@ -13,20 +13,24 @@ import (
 
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
 	"github.com/AbrahamCete/transparencia-cli/internal/portaltest"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpttest"
 )
 
 type harness struct {
 	app            *App
-	srv            *portaltest.Server
+	srv            *portaltest.Server // answers all commands but rpt
+	rpt            *rpttest.Server    // answers the rpt commands
 	stdout, stderr bytes.Buffer
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{srv: portaltest.New(t)}
+	h := &harness{srv: portaltest.New(t), rpt: rpttest.New(t)}
 	h.app = &App{
 		Version: "0.1.0",
-		Client:  portal.NewClient(portal.WithBaseURL(h.srv.URL), portal.WithRetryDelay(0)),
+		Portal:  portal.NewClient(portal.WithBaseURL(h.srv.URL), portal.WithRetryDelay(0)),
+		RPT:     rpt.NewClient(rpt.WithBaseURL(h.rpt.URL), rpt.WithRetryDelay(0)),
 		Stdin:   strings.NewReader(""),
 		Stdout:  &h.stdout,
 		Stderr:  &h.stderr,
@@ -203,7 +207,7 @@ func TestInvalidInputExitsTwoWithoutIO(t *testing.T) {
 			t.Errorf("%s: exit=%d stdout=%q stderr=%q", name, code, h.stdout.String(), h.stderr.String())
 		}
 	}
-	if n := h.srv.Hits.Load(); n != 0 {
+	if n := h.srv.Hits.Load() + h.rpt.Hits.Load(); n != 0 {
 		t.Fatalf("invalid input made %d requests", n)
 	}
 }
@@ -286,7 +290,7 @@ func TestHelpCoversEveryCommand(t *testing.T) {
 		t.Fatal("general help failed")
 	}
 	usage := h.stdout.String()
-	for _, cmd := range []string{"categories", "ministries", "salaries", "agreements", "revolving-door", "severance", "mcp", "version", "help"} {
+	for _, cmd := range []string{"categories", "ministries", "salaries", "agreements", "revolving-door", "severance", "rpt", "mcp", "version", "help"} {
 		if !strings.Contains(usage, "\n  "+cmd) {
 			t.Errorf("usage does not list %s", cmd)
 		}
@@ -320,9 +324,9 @@ func TestMCPWiring(t *testing.T) {
 		err  error
 		code int
 	}{{nil, ExitOK}, {io.ErrClosedPipe, ExitUpstream}} {
-		h.app.RunMCP = func(_ context.Context, c *portal.Client, _ io.Reader, _ io.Writer) error {
-			if c != h.app.Client {
-				t.Error("wrong client")
+		h.app.RunMCP = func(_ context.Context, p *portal.Client, r *rpt.Client, _ io.Reader, _ io.Writer) error {
+			if p != h.app.Portal || r != h.app.RPT {
+				t.Error("wrong clients")
 			}
 			return tt.err
 		}

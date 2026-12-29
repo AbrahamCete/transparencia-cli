@@ -66,11 +66,12 @@ func (h *humanWriter) footer(p portal.Provenance) {
 	}
 }
 
+// textOr returns a sanitized text, so that callers can join it with other fields.
 func textOr(p *string) string {
 	if p == nil {
 		return "N/A"
 	}
-	return *p
+	return safe.SanitizeText(*p)
 }
 
 // euros returns an amount with two decimals.

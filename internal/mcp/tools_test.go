@@ -27,10 +27,15 @@ func callLine(id int, name, args string) string {
 }
 
 // callTool returns the decoded tool payload and its isError flag.
-func callTool(t *testing.T, c *portal.Client, name, args string) (map[string]any, bool) {
+func callTool(t *testing.T, c Clients, name, args string) (map[string]any, bool) {
 	t.Helper()
 	params := fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, args)
-	resp := handleToolCall(context.Background(), c, json.RawMessage(`1`), json.RawMessage(params), 0)
+	id := json.RawMessage(`1`)
+	run, invalid := prepareToolCall(id, json.RawMessage(params))
+	if invalid != nil {
+		t.Fatalf("%s %s: %+v", name, args, invalid)
+	}
+	resp := runToolCall(context.Background(), c, id, run, 0)
 	res, ok := resp.Result.(toolCallResult)
 	if !ok || len(res.Content) != 1 {
 		t.Fatalf("%s %s: %+v", name, args, resp)
@@ -59,7 +64,7 @@ func TestToolsReturnDataWithAttribution(t *testing.T) {
 		{"transparencia_revolving_door", `{"query":"embajadora"}`, "total_matched", 1.0},
 		{"transparencia_severance", `{"limit":1,"offset":1}`, "returned", 1.0},
 	}
-	c := m.client()
+	c := m.clients()
 	for _, tt := range tests {
 		out, isErr := callTool(t, c, tt.name, tt.args)
 		if isErr || out[tt.key] != tt.want {
@@ -108,6 +113,34 @@ func TestInvalidArgumentsAreRejectedBeforeIO(t *testing.T) {
 		{"transparencia_revolving_door", `{"company":7}`},
 		{"transparencia_revolving_door", `{"company":"` + strings.Repeat("a", 101) + `"}`},
 		{"transparencia_severance", `{"company":"x"}`},
+		{"rpt_search_posts", `{}`}, // the names of rpt-cli are not aliases
+		{"transparencia_rpt_get_post", `{}`},
+		{"transparencia_rpt_get_post", `{"code":""}`},
+		{"transparencia_rpt_get_post", `{"code":null}`},
+		{"transparencia_rpt_get_post", `{"code":5448674}`},
+		{"transparencia_rpt_get_post", `{"code":"x"}`},
+		{"transparencia_rpt_get_post", `{"code":"123456789"}`},
+		{"transparencia_rpt_get_post", `{"code":"1","limit":2}`},
+		{"transparencia_rpt_search_posts", `{"kind":"PF"}`},
+		{"transparencia_rpt_search_posts", `{"kind":["pf"]}`},
+		{"transparencia_rpt_search_posts", `{"level":0}`},
+		{"transparencia_rpt_search_posts", `{"level":31}`},
+		{"transparencia_rpt_search_posts", `{"level":20.0}`},
+		{"transparencia_rpt_search_posts", `{"level":"20"}`},
+		{"transparencia_rpt_search_posts", `{"level":20,"kind":"pl"}`},
+		{"transparencia_rpt_search_posts", `{"limit":0}`},
+		{"transparencia_rpt_search_posts", `{"limit":501}`},
+		{"transparencia_rpt_search_posts", `{"status":"vacant"}`},
+		{"transparencia_rpt_search_posts", `{"group":"A1/A2"}`},
+		{"transparencia_rpt_search_posts", `{"province":"Lisboa"}`},
+		{"transparencia_rpt_search_posts", `{"query":"\u200b"}`},
+		{"transparencia_rpt_search_posts", `{"query":"\u0301"}`},
+		{"transparencia_rpt_search_posts", `{"ministry":"a\u202eb"}`},
+		{"transparencia_rpt_search_posts", `{"ministry":"agencia"}`},
+		{"transparencia_rpt_vacancy_summary", `{"bogus":1}`},
+		{"transparencia_rpt_vacancy_summary", `{"ministry":"ministerio"}`},
+		{"transparencia_rpt_explain_key", `{}`},
+		{"transparencia_rpt_explain_key", `{"code":true}`},
 	}
 	m := newMock(t)
 	for start := 0; start < len(bad); start += maxInflightToolCalls {
@@ -126,8 +159,8 @@ func TestInvalidArgumentsAreRejectedBeforeIO(t *testing.T) {
 			}
 		}
 	}
-	if m.Hits.Load() != 0 {
-		t.Fatalf("rejected arguments made %d requests", m.Hits.Load())
+	if n := m.Hits.Load() + m.rpt.Hits.Load(); n != 0 {
+		t.Fatalf("rejected arguments made %d requests", n)
 	}
 }
 
@@ -145,7 +178,7 @@ func TestToolErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newMock(t)
 			m.Before = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(tt.status); return true }
-			out, isErr := callTool(t, m.client(), "transparencia_severance", `{}`)
+			out, isErr := callTool(t, m.clients(), "transparencia_severance", `{}`)
 			body, _ := out["error"].(map[string]any)
 			if !isErr || body["code"] != tt.code || strings.Contains(fmt.Sprint(body), "127.0.0.1") {
 				t.Fatalf("result = %v", out)
@@ -155,14 +188,14 @@ func TestToolErrors(t *testing.T) {
 }
 
 func TestUnknownMinistryIsAToolError(t *testing.T) {
-	out, isErr := callTool(t, newMock(t).client(), "transparencia_severance", `{"ministry":"Atlantis"}`)
+	out, isErr := callTool(t, newMock(t).clients(), "transparencia_severance", `{"ministry":"Atlantis"}`)
 	if body, _ := out["error"].(map[string]any); !isErr || body["code"] != "not_found" {
 		t.Errorf("result = %v", out)
 	}
 }
 
 func TestDescriptionsWarnAboutTruncation(t *testing.T) {
-	for _, tool := range listTools() {
+	for _, tool := range portalTools() {
 		for _, want := range []string{"2,000 rows", "truncated", "portal_total"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("%s does not mention %q", tool.Name, want)
@@ -244,7 +277,7 @@ func TestOutboundFrameCapExcludesNewline(t *testing.T) {
 		opts := defaultServeOptions()
 		opts.maxResponseBytes = tt.limit
 		var out strings.Builder
-		_ = serveStdio(context.Background(), newMock(t).client(), "v", strings.NewReader(ping+"\n"), &out, opts)
+		_ = serveStdio(context.Background(), newMock(t).clients(), "v", strings.NewReader(ping+"\n"), &out, opts)
 		if (out.String() == want+"\n") != tt.fits {
 			t.Errorf("limit %d: output %q", tt.limit, out.String())
 		}
@@ -270,7 +303,7 @@ func TestSteadySlowReaderIsNotCutOff(t *testing.T) {
 	opts.writeProgressTimeout = 250 * time.Millisecond
 	out := &slowWriter{delay: 20 * time.Millisecond}
 	in := strings.Join(append(handshakeLines(), agreementsCall), "\n") + "\n"
-	if err := serveStdio(context.Background(), m.client(), "v", strings.NewReader(in), out, opts); err != nil || out.total < 1<<20 {
+	if err := serveStdio(context.Background(), m.clients(), "v", strings.NewReader(in), out, opts); err != nil || out.total < 1<<20 {
 		t.Fatalf("steady reader cut off after %d bytes: %v", out.total, err)
 	}
 }
@@ -282,7 +315,7 @@ func TestBlockedStdoutEndsTheServer(t *testing.T) {
 	defer r.Close()
 	done := make(chan error, 1)
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")
-	go func() { done <- serveStdio(context.Background(), newMock(t).client(), "v", in, w, opts) }()
+	go func() { done <- serveStdio(context.Background(), newMock(t).clients(), "v", in, w, opts) }()
 	select {
 	case err := <-done:
 		if err == nil {

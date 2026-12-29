@@ -62,6 +62,16 @@ func EffectiveHumanFlag(args []string) bool {
 	return human
 }
 
+// helpRequest reports -h or --help after a command. The rpt commands print their help. The
+// other commands treat it as a usage error that names the help command.
+type helpRequest struct{ command string }
+
+func (e *helpRequest) Error() string {
+	return fmt.Sprintf("run 'transparencia help %s' for command usage", e.command)
+}
+
+func (e *helpRequest) Unwrap() error { return &portal.ValidationError{Message: e.Error()} }
+
 func canonicalFlagName(tok string) string {
 	return "--" + strings.TrimLeft(tok, "-")
 }
@@ -95,7 +105,7 @@ func parseFlags(fs *flag.FlagSet, args []string, boolFlags, valFlags map[string]
 			continue
 		}
 		if tok == "-h" || tok == "--help" {
-			return nil, &portal.ValidationError{Message: fmt.Sprintf("run 'transparencia help %s' for command usage", fs.Name())}
+			return nil, &helpRequest{command: fs.Name()}
 		}
 		if eq := strings.IndexByte(tok, '='); eq >= 0 {
 			name := tok[:eq]

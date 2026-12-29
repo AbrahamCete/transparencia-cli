@@ -147,7 +147,7 @@ func (c *Client) Severance(ctx context.Context, q Query) (*Result[Severance], er
 // returns rows with equal sort keys in another order each time, and pages of separate commands
 // have to fit together.
 func run[T any](ctx context.Context, c *Client, cat *category, q Query, compare func(a, b T) int, decode func(selection, tableRow) (T, bool)) (*Result[T], error) {
-	if err := q.validate(); err != nil {
+	if err := q.Validate(); err != nil {
 		return nil, err
 	}
 	ctx, cancel := withDefaultTimeout(ctx)

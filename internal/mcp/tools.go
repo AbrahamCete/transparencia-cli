@@ -12,6 +12,7 @@ import (
 
 	"github.com/AbrahamCete/transparencia-cli/internal/jsonx"
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
 	"github.com/AbrahamCete/transparencia-cli/internal/safe"
 )
 
@@ -310,8 +311,12 @@ func textProp(description string) props {
 	return props{"type": "string", "minLength": 1, "maxLength": portal.MaxQueryLength, "description": description}
 }
 
-func listTools() []toolDefinition {
-	ro := toolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true}
+// readOnly are the annotations of every tool.
+var readOnly = toolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true}
+
+func listTools() []toolDefinition { return append(portalTools(), rptTools()...) }
+
+func portalTools() []toolDefinition {
 	const caveats = " One export of the portal holds at most 2,000 rows: if truncated is true, the rows are NOT the complete set, so narrow the filters and never count, add up, or rank them. portal_total is the true number of records, and base_portal_total the number before the portal's own text search preselected them. Always read the warnings array. Missing values are null, never 0."
 	const purpose = " The portal publishes these records for the public scrutiny of public office. Use them for that purpose, not to build profiles of individuals."
 	search := func(extra props) props {
@@ -331,7 +336,7 @@ func listTools() []toolDefinition {
 			InputSchema: objectSchema([]string{}, search(props{
 				"year": props{"type": "integer", "minimum": portal.MinYear, "maximum": portal.MaxYear, "description": "Year of the pay, 2013 or later."},
 			})),
-			Annotations: ro,
+			Annotations: readOnly,
 		},
 		{
 			Name:        "transparencia_agreements",
@@ -339,7 +344,7 @@ func listTools() []toolDefinition {
 			InputSchema: objectSchema([]string{}, search(props{
 				"active": props{"type": "boolean", "description": "true returns only active agreements, false only those that are no longer active. Both by default."},
 			})),
-			Annotations: ro,
+			Annotations: readOnly,
 		},
 		{
 			Name:        "transparencia_revolving_door",
@@ -347,13 +352,13 @@ func listTools() []toolDefinition {
 			InputSchema: objectSchema([]string{}, search(props{
 				"company": textProp("Words that must all occur as whole words in the company or activity."),
 			})),
-			Annotations: ro,
+			Annotations: readOnly,
 		},
 		{
 			Name:        "transparencia_severance",
 			Description: "Compensation in euros that former senior officials of the Spanish central government received after leaving office: name, former post, ministry, dates, and monthly and total amounts." + purpose + caveats,
 			InputSchema: objectSchema([]string{}, search(nil)),
-			Annotations: ro,
+			Annotations: readOnly,
 		},
 	}
 }
@@ -432,7 +437,7 @@ func responseTooLarge(id json.RawMessage, maxBytes int) rpcResponse {
 
 // toolJSONResponse encodes tool results as compact JSON inside content[0].text. The encoder
 // holds the whole payload in memory before its first write, so the limit here only replaces
-// oversized responses. The portal package bounds the text of each result beforehand.
+// oversized responses. The portal and rpt packages bound the text of each result beforehand.
 func toolJSONResponse(id json.RawMessage, payload any, isError bool, maxBytes int) rpcResponse {
 	if maxBytes <= 0 {
 		maxBytes = maxResponseFrameBytes
@@ -505,14 +510,19 @@ func mapDomainError(id json.RawMessage, err error, maxBytes int) rpcResponse {
 	}, true, maxBytes)
 }
 
-func handleToolCall(ctx context.Context, client *portal.Client, id json.RawMessage, rawParams json.RawMessage, maxBytes int) rpcResponse {
+// toolRun executes a tool call whose arguments are already valid.
+type toolRun func(context.Context, Clients) (any, error)
+
+// prepareToolCall checks the parameters of a tool call without any I/O. It returns either
+// the call to run or the error response.
+func prepareToolCall(id json.RawMessage, rawParams json.RawMessage) (toolRun, *rpcResponse) {
 	trimmed := trimJSONWhitespace(rawParams)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: expected JSON object"}}
+		return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: expected JSON object"}}
 	}
 	topFields, err := parseObjectNoDuplicateKeys(trimmed)
 	if err != nil {
-		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: " + err.Error()}}
+		return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: " + err.Error()}}
 	}
 	var (
 		name    string
@@ -525,79 +535,91 @@ func handleToolCall(ctx context.Context, client *portal.Client, id json.RawMessa
 		case "name":
 			s, err := decodeString(v, "name")
 			if err != nil || strings.TrimSpace(s) == "" || !utf8.ValidString(s) {
-				return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: name must be a non-empty string"}}
+				return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: name must be a non-empty string"}}
 			}
 			name, hasName = s, true
 		case "arguments":
 			rawArgs, hasArgs = v, true
 		case "_meta":
 			if err := validateMetaObject(v); err != nil {
-				return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: " + err.Error()}}
+				return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: " + err.Error()}}
 			}
 		default:
-			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: unexpected parameter"}}
+			return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: unexpected parameter"}}
 		}
 	}
 	if !hasName {
-		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: name is required"}}
+		return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: name is required"}}
 	}
 	if !hasArgs {
 		rawArgs = json.RawMessage(`{}`)
 	}
 	if trimmedArgs := trimJSONWhitespace(rawArgs); len(trimmedArgs) == 0 || trimmedArgs[0] != '{' {
-		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: arguments must be a JSON object"}}
+		return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: arguments must be a JSON object"}}
 	}
-	call, ok := toolHandlers[name]
+	prepare, ok := toolHandlers[name]
 	if !ok {
-		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: unknown tool"}}
+		return nil, &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: "invalid tools/call params: unknown tool"}}
 	}
-	res, err := call(ctx, client, rawArgs)
+	run, err := prepare(rawArgs)
+	if err != nil {
+		resp := mapDomainError(id, err, maxResponseFrameBytes)
+		return nil, &resp
+	}
+	return run, nil
+}
+
+func runToolCall(ctx context.Context, clients Clients, id json.RawMessage, run toolRun, maxBytes int) rpcResponse {
+	res, err := run(ctx, clients)
 	if err != nil {
 		return mapDomainError(id, err, maxBytes)
 	}
 	return toolJSONResponse(id, res, false, maxBytes)
 }
 
-// toolHandlers decode their arguments strictly and then query the client, which validates
-// values before any network I/O.
-var toolHandlers = map[string]func(context.Context, *portal.Client, json.RawMessage) (any, error){
-	"transparencia_salaries": func(ctx context.Context, c *portal.Client, raw json.RawMessage) (any, error) {
+// toolHandlers decode their arguments strictly and validate the query. They do no I/O.
+var toolHandlers = map[string]func(json.RawMessage) (toolRun, error){
+	"transparencia_salaries": func(raw json.RawMessage) (toolRun, error) {
 		var year int
 		q, err := decodeQuery(raw, arguments{"year": &year})
 		if err != nil {
 			return nil, err
 		}
 		q.Year = year
-		return c.Salaries(ctx, q)
+		return func(ctx context.Context, c Clients) (any, error) { return c.Portal.Salaries(ctx, q) }, q.Validate()
 	},
-	"transparencia_agreements": func(ctx context.Context, c *portal.Client, raw json.RawMessage) (any, error) {
+	"transparencia_agreements": func(raw json.RawMessage) (toolRun, error) {
 		var active *bool
 		q, err := decodeQuery(raw, arguments{"active": &active})
 		if err != nil {
 			return nil, err
 		}
 		q.Active = active
-		return c.Agreements(ctx, q)
+		return func(ctx context.Context, c Clients) (any, error) { return c.Portal.Agreements(ctx, q) }, q.Validate()
 	},
-	"transparencia_revolving_door": func(ctx context.Context, c *portal.Client, raw json.RawMessage) (any, error) {
+	"transparencia_revolving_door": func(raw json.RawMessage) (toolRun, error) {
 		var company string
 		q, err := decodeQuery(raw, arguments{"company": &company})
 		if err != nil {
 			return nil, err
 		}
 		q.Company = company
-		return c.RevolvingDoor(ctx, q)
+		return func(ctx context.Context, c Clients) (any, error) { return c.Portal.RevolvingDoor(ctx, q) }, q.Validate()
 	},
-	"transparencia_severance": func(ctx context.Context, c *portal.Client, raw json.RawMessage) (any, error) {
+	"transparencia_severance": func(raw json.RawMessage) (toolRun, error) {
 		q, err := decodeQuery(raw, arguments{})
 		if err != nil {
 			return nil, err
 		}
-		return c.Severance(ctx, q)
+		return func(ctx context.Context, c Clients) (any, error) { return c.Portal.Severance(ctx, q) }, q.Validate()
 	},
+	"transparencia_rpt_search_posts":    prepareRPTSearch,
+	"transparencia_rpt_get_post":        prepareRPTPost,
+	"transparencia_rpt_vacancy_summary": prepareRPTVacancies,
+	"transparencia_rpt_explain_key":     prepareRPTKeys,
 }
 
-// decodeQuery reads the arguments that every tool has, together with those in extra.
+// decodeQuery reads the arguments that every active publicity tool has, together with those in extra.
 func decodeQuery(raw json.RawMessage, extra arguments) (portal.Query, error) {
 	q := portal.Query{Limit: portal.DefaultLimit}
 	extra["ministry"], extra["query"], extra["limit"], extra["offset"] = &q.Ministry, &q.Text, &q.Limit, &q.Offset
@@ -651,6 +673,8 @@ func integerRange(name string) (lo, hi int) {
 		return 1, portal.MaxLimit
 	case "offset":
 		return 0, portal.MaxOffset
+	case "level":
+		return 1, rpt.MaxLevel
 	}
 	return portal.MinYear, portal.MaxYear
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AbrahamCete/transparencia-cli/internal/portaltest"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpttest"
 )
 
 func buildTestBinary(t *testing.T) string {
@@ -31,7 +32,7 @@ func buildTestBinary(t *testing.T) string {
 	return bin
 }
 
-func TestMainBlankBaseURLFailsClosed(t *testing.T) {
+func TestMainInvalidBaseURLFailsClosed(t *testing.T) {
 	bin := buildTestBinary(t)
 
 	var proxyHits atomic.Int32
@@ -41,12 +42,21 @@ func TestMainBlankBaseURLFailsClosed(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
-	for _, envVal := range []string{"", "   \t  "} {
-		t.Run(fmt.Sprintf("%q", envVal), func(t *testing.T) {
+	for _, tt := range []struct {
+		env  string
+		args []string
+	}{
+		{"", []string{"severance"}},
+		{"   \t  ", []string{"severance"}},
+		{"", []string{"rpt", "info"}},
+		{"https://example.com", []string{"severance"}},
+		{"https://example.com", []string{"rpt", "info"}},
+	} {
+		t.Run(fmt.Sprintf("%q %s", tt.env, tt.args), func(t *testing.T) {
 			proxyHits.Store(0)
-			cmd := exec.Command(bin, "severance")
+			cmd := exec.Command(bin, tt.args...)
 			cmd.Env = append(os.Environ(),
-				"TRANSPARENCIA_BASE_URL="+envVal,
+				"TRANSPARENCIA_BASE_URL="+tt.env,
 				"HTTP_PROXY="+proxySrv.URL,
 				"HTTPS_PROXY="+proxySrv.URL,
 				"NO_PROXY=",
@@ -217,6 +227,22 @@ func TestMainRunsAgainstALoopbackServer(t *testing.T) {
 		if got := cmd.ProcessState.ExitCode(); got != want {
 			t.Errorf("%s: exit = %d, want %d\n%s", args, got, want, out)
 		}
+	}
+}
+
+func TestMainRunsRPTAgainstALoopbackServer(t *testing.T) {
+	bin := buildTestBinary(t)
+	srv := rpttest.New(t)
+	for args, want := range map[string]int{"post 5448674": 0, "post 1": 3, "search --limit 0": 2, "vacancies --ministry agencia": 2, "search --help": 0, "": 2} {
+		cmd := exec.Command(bin, append([]string{"rpt"}, strings.Fields(args)...)...)
+		cmd.Env = append(os.Environ(), "TRANSPARENCIA_BASE_URL="+srv.URL, "HTTP_PROXY=http://127.0.0.1:1")
+		out, _ := cmd.CombinedOutput()
+		if got := cmd.ProcessState.ExitCode(); got != want {
+			t.Errorf("rpt %s: exit = %d, want %d\n%s", args, got, want, out)
+		}
+	}
+	if srv.Hits.Load() == 0 {
+		t.Error("the loopback override does not reach the rpt commands")
 	}
 }
 

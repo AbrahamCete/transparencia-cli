@@ -16,6 +16,7 @@ import (
 	"github.com/AbrahamCete/transparencia-cli/internal/cli"
 	"github.com/AbrahamCete/transparencia-cli/internal/mcp"
 	"github.com/AbrahamCete/transparencia-cli/internal/portal"
+	"github.com/AbrahamCete/transparencia-cli/internal/rpt"
 )
 
 var version = ""
@@ -47,6 +48,14 @@ func resolveVersion() string {
 	return "dev"
 }
 
+// Memory targets for the garbage collector, which would otherwise let the heap grow to twice
+// its live size. The national job catalogue workbooks alone take 36 MB. The server also keeps
+// up to 32 MiB of the portal's exports and search pages.
+const (
+	commandMemoryTarget = 80 << 20
+	serverMemoryTarget  = commandMemoryTarget + 32<<20
+)
+
 func main() {
 	ignoreSIGPIPE()
 	log.SetOutput(io.Discard)
@@ -58,6 +67,13 @@ func main() {
 	grace := 300 * time.Millisecond
 	if isMCP {
 		grace = 1500 * time.Millisecond
+	}
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+		target := int64(commandMemoryTarget)
+		if isMCP {
+			target = serverMemoryTarget
+		}
+		debug.SetMemoryLimit(target)
 	}
 	appDone := make(chan struct{})
 	go func() {
@@ -75,7 +91,8 @@ func main() {
 		}
 	}()
 
-	var opts []portal.ClientOption
+	var portalOpts []portal.ClientOption
+	var rptOpts []rpt.ClientOption
 	if rawEnvURL, ok := os.LookupEnv("TRANSPARENCIA_BASE_URL"); ok {
 		validated, err := portal.ValidateLoopbackBaseURL(rawEnvURL)
 		if err != nil {
@@ -83,18 +100,20 @@ func main() {
 			close(appDone)
 			os.Exit(code)
 		}
-		opts = append(opts, portal.WithBaseURL(validated))
+		portalOpts = append(portalOpts, portal.WithBaseURL(validated))
+		rptOpts = append(rptOpts, rpt.WithBaseURL(validated))
 	}
 
 	ver := resolveVersion()
 	app := &cli.App{
 		Version: ver,
-		Client:  portal.NewClient(opts...),
+		Portal:  portal.NewClient(portalOpts...),
+		RPT:     rpt.NewClient(rptOpts...),
 		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
-		RunMCP: func(ctx context.Context, c *portal.Client, in io.Reader, out io.Writer) error {
-			return mcp.ServeStdio(ctx, c, ver, in, out)
+		RunMCP: func(ctx context.Context, p *portal.Client, r *rpt.Client, in io.Reader, out io.Writer) error {
+			return mcp.ServeStdio(ctx, mcp.Clients{Portal: p, RPT: r}, ver, in, out)
 		},
 	}
 	code := app.Run(ctx, os.Args[1:])
