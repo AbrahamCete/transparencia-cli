@@ -103,7 +103,8 @@ var names = map[string]string{
 	"99999": "ORGANISMO NUEVO",
 }
 
-var provinceNames = map[string]string{"28": "MADRID", "01": "ARABA/ALABA", "08": "BARCELONA", "60": "EXTRANJERO"}
+var provinceNames = map[string]string{"28": "MADRID", "01": "ARABA/ALABA", "08": "BARCELONA", "60": "EXTRANJERO",
+	"15": "A CORUÑA", "17": "GIRONA", "20": "GIPUZKOA", "25": "LLEIDA"}
 
 // PF builds a civil servant row. level "" and group "" leave the cells empty.
 func PF(ministry, province, code, title, level string, supplement any, group, status string) []any {

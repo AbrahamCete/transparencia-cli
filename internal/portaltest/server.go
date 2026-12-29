@@ -149,6 +149,9 @@ type Server struct {
 	// Unindexed lists the categories whose text search ignores the published columns and finds
 	// only hidden text. The live portal does that for salaries and authorisations.
 	Unindexed map[string]bool
+	// AccentSensitive makes the text search distinguish "león" from "leon". The live portal does
+	// that for some words and not for others.
+	AccentSensitive bool
 	// Shuffle makes every export return its records in another order.
 	Shuffle bool
 
@@ -327,7 +330,11 @@ func (s *Server) selectRecords(raw []byte) ([]Record, string) {
 	s.mu.Lock()
 	records := s.records[category]
 	s.mu.Unlock()
-	terms := strings.Fields(plain(f.Term))
+	normal := plain
+	if s.AccentSensitive {
+		normal = strings.ToLower
+	}
+	terms := strings.Fields(normal(f.Term))
 	var out []Record
 	for _, r := range records {
 		if len(f.Filters.Scope.Roots) > 0 && !slices.Contains(f.Filters.Scope.Roots, r.Code) ||
@@ -340,7 +347,7 @@ func (s *Server) selectRecords(raw []byte) ([]Record, string) {
 			if !s.Unindexed[category] {
 				text += " " + fmt.Sprintln(r.Cells...)
 			}
-			words := strings.Fields(plain(text))
+			words := strings.Fields(normal(text))
 			if !slices.ContainsFunc(terms, func(t string) bool { return slices.Contains(words, t) }) { // OR, like the portal
 				continue
 			}

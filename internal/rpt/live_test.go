@@ -89,6 +89,47 @@ func TestLive(t *testing.T) {
 		}
 	})
 
+	// One pass over the national workbooks counts the posts of every query.
+	t.Run("place names", func(t *testing.T) {
+		var queries []SearchQuery
+		for _, name := range []string{"Gerona", "Girona", "Lérida", "Lleida", "La Coruña", "A Coruña"} {
+			queries = append(queries, SearchQuery{Query: name}, SearchQuery{Province: name})
+		}
+		matchers, counts := make([]*matcher, len(queries)), make([]int, len(queries))
+		for i, q := range queries {
+			matchers[i] = newMatcher(q)
+		}
+		if _, _, err := c.eachPost(ctx, KindAll, "", nil, func(r *row) error {
+			for i, m := range matchers {
+				if m.match(r) {
+					counts[i]++
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < len(queries); i += 4 {
+			castilian, official, province := counts[i], counts[i+2], counts[i+1]
+			t.Logf("--query %s: %d posts, --query %s: %d, --province: %d", queries[i].Query, castilian, queries[i+2].Query, official, province)
+			if castilian < 500 || castilian > official || official-castilian > official/50 || province < castilian {
+				t.Errorf("implausible counts")
+			}
+		}
+		res, err := c.Search(ctx, SearchQuery{Query: "Gerona", Ministry: "MINT", Limit: 1})
+		if err != nil || res.Matched.Posts == 0 || !codes(res.Warnings)["place_name_in_query"] {
+			t.Errorf("result = %+v, %v", res, err)
+		}
+	})
+
+	t.Run("official name of a ministry", func(t *testing.T) {
+		res, err := c.Vacancies(ctx, VacancyQuery{Ministry: "Ministerio para la Transición Ecológica y el Reto Demográfico"})
+		if err != nil || len(res.ByMinistry) != 1 || text(res.ByMinistry[0].Key) != "50680" {
+			t.Fatalf("result = %+v, %v", res, err)
+		}
+		t.Logf("%s: %+v", text(res.ByMinistry[0].Name), res.Total)
+	})
+
 	t.Run("keys", func(t *testing.T) {
 		for code, want := range map[string]string{"NV": "NO VACANTE", "H.2": `"Estos puestos podran desarrollar`, "EX11": "EX12+EX13+EX14", "D7 1.1": "COMPLEMENTO SINGULAR DE PUESTO D7 1.1", "M1": "TITULO CLASIFICADO NIVEL 1"} {
 			res, err := c.Keys(ctx, KeysQuery{Code: code})

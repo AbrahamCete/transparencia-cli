@@ -29,7 +29,7 @@ func resolveMinistry(list []Ministry, query string) (*Ministry, error) {
 	code := strings.ToUpper(strings.TrimSpace(query))
 	full := foldText(query)
 	words := strings.Fields(full)
-	var partial []Ministry
+	var partial, loose []Ministry
 	for _, m := range list {
 		name := foldText(m.Name)
 		if slices.Contains(m.Codes, code) || name == full || shortName(name) == shortName(full) {
@@ -38,6 +38,12 @@ func resolveMinistry(list []Ministry, query string) (*Ministry, error) {
 		if containsWords(words, m.Name) {
 			partial = append(partial, m)
 		}
+		if significant := withoutLinks(words); len(significant) > 0 && containsWords(significant, m.Name) {
+			loose = append(loose, m)
+		}
+	}
+	if len(partial) == 0 {
+		partial = loose
 	}
 	switch len(partial) {
 	case 0:
@@ -50,6 +56,14 @@ func resolveMinistry(list []Ministry, query string) (*Ministry, error) {
 		names[i] = m.Name
 	}
 	return nil, &ValidationError{Message: "ministry is ambiguous; use one of: " + strings.Join(names, "; ")}
+}
+
+// withoutLinks removes articles and similar words. The portal publishes "Ministerio para
+// Transición Ecológica y Reto el Demográfico", which lacks a "la" of the official name.
+func withoutLinks(words []string) []string {
+	return slices.DeleteFunc(slices.Clone(words), func(w string) bool {
+		return slices.Contains([]string{"de", "del", "la", "las", "el", "los", "y", "e", "para"}, w)
+	})
 }
 
 // shortName removes "ministerio de" and similar prefixes from a folded name.

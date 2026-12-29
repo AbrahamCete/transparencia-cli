@@ -40,12 +40,12 @@ func (f folder) fold(s string) string {
 type matcher struct {
 	SearchQuery
 	province string
-	words    []string
+	terms    []queryTerm
 	folded   folder
 }
 
 func newMatcher(q SearchQuery) *matcher {
-	m := &matcher{SearchQuery: q, words: strings.Fields(foldText(q.Query)), folded: folder{}}
+	m := &matcher{SearchQuery: q, terms: splitQuery(foldText(q.Query)), folded: folder{}}
 	if q.Province != "" {
 		p, _ := findProvince(q.Province)
 		m.province = p.code
@@ -64,19 +64,32 @@ func (m *matcher) match(r *row) bool {
 			return false
 		}
 	}
-	for _, w := range m.words {
-		found := false
-		for _, id := range []columnID{colTitle, colShortTitle, colUnitName, colCentreName, colLocalityName} {
-			if c := r.cell(id); c.text != "" && matchesWords([]string{w}, m.folded.fold(c.text)) {
-				found = true
-				break
-			}
-		}
-		if !found {
+	for _, t := range m.terms {
+		if !m.matchTerm(r, t) {
 			return false
 		}
 	}
 	return true
+}
+
+func (m *matcher) matchTerm(r *row, t queryTerm) bool {
+	typed := true
+	for _, w := range t.words {
+		typed = typed && m.anyText(r, func(folded string) bool { return matchesWords([]string{w}, folded) })
+	}
+	return typed || t.place != nil && r.text(colProvince) == t.place.province && m.anyText(r, func(folded string) bool {
+		return slices.ContainsFunc(t.place.names, func(name string) bool { return containsPhrase(folded, name) })
+	})
+}
+
+// anyText reports whether one of the searched columns satisfies ok.
+func (m *matcher) anyText(r *row, ok func(folded string) bool) bool {
+	for _, id := range []columnID{colTitle, colShortTitle, colUnitName, colCentreName, colLocalityName} {
+		if c := r.cell(id); c.text != "" && ok(m.folded.fold(c.text)) {
+			return true
+		}
+	}
+	return false
 }
 
 func unreadableWarning(n int) []Warning {
@@ -101,6 +114,7 @@ func (c *Client) Search(ctx context.Context, q SearchQuery) (*SearchResult, erro
 	}
 	res := &SearchResult{Posts: []Post{}}
 	m := newMatcher(q)
+	extra = append(extra, placeWarnings(q, m.terms)...)
 	var budget textBudget
 	unreadable := 0
 	warnings, sources, err := c.eachPost(ctx, kind, q.Ministry, nil, func(r *row) error {

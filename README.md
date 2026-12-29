@@ -138,11 +138,17 @@ To get complete results:
   search with `--query` and without `--year` reads one export per year since 2013 and joins them.
 - `agreements`: use `--ministry` with `--active`. The interior ministry has 2,214 active
   agreements, so it also needs a `--query` with a word that the portal's own search finds.
+  Exports of more than 1,000 agreements have an `unstable_export` warning: the portal builds them
+  in several steps without a stable order, so they can repeat a few rows in place of others.
 - `revolving-door` and `severance` always fit in one export.
 
 `total_matched` counts the rows after `--query` and `--company`, which the tool applies to the
 exported rows. If the other filters select more than 2,000 agreements, the portal's own search
-first preselects them by one word of `--query`. That word is in `portal_search_term`, and a
+first preselects them by one word of `--query`. That search distinguishes accents in some words:
+in December 2026 it found 79 agreements for `leon` and 1,039 for `león`. The tool therefore asks
+for both spellings at once (`león leon`), and the portal returns each record once. It adds the
+accents of common Spanish place names itself, but it cannot guess those of other words, so write
+them. The word is in `portal_search_term` with its spellings, and a
 `portal_text_search` warning explains it: rows that the portal's search does not find are left
 out. If it finds none of the words, that is not proof that no row has them. The result is then
 based on the first 2,000 rows and has `truncated: true`. The other categories never use the
@@ -183,6 +189,11 @@ Every response has a `warnings` array with the caveats that apply to it.
   `--group A2C1` finds only that value.
 - **`--province` is the province of the unit.** `residence_requirement` is a separate published
   requirement, and it can name another province.
+- **`--query` finds places by name only.** The workbooks mostly use official names (`GIRONA`,
+  `LLEIDA`, `CORUÑA, A`). The Castilian and co-official names of provinces and capitals are
+  equivalent for units of that province, so `--query Gerona` also finds `GIRONA`. Many posts name
+  no place in the searched texts, though. A `place_name_in_query` warning therefore recommends
+  `--province`, which selects every post of the province.
 - **Labour supplements** mix keys and amounts in one text (`E6 471.60`) and are not parsed.
 - **Keys** can have several meanings. Some are below a heading that the source repeats out of
   order; they have `section_out_of_order`.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
@@ -180,6 +181,7 @@ func run[T any](ctx context.Context, c *Client, cat *category, q Query, compare 
 	}
 	res.PortalTotal, res.BasePortalTotal = page.Total, page.Total
 
+	const accentHint = " That search distinguishes accents in some words, so write the words of the query with their accents."
 	words, company := foldWords(q.Text), foldWords(q.Company)
 	split := false
 	if page.Total > ExportCap && len(words) > 0 {
@@ -187,14 +189,18 @@ func run[T any](ctx context.Context, c *Client, cat *category, q Query, compare 
 		case cat.byYear && sel.year == 0:
 			split = true
 		case cat.indexed:
-			narrowed, p, s, err := c.narrow(ctx, sel, page, src, words)
+			narrowed, p, s, err := c.narrow(ctx, sel, page, src, queryWords(q.Text))
 			if err != nil {
 				return nil, err
 			}
 			if narrowed.term != "" {
-				warn(WarnPortalTextSearch, "The filters select %d records (base_portal_total), more than one export can hold, so the portal's own search for %q preselected %d of them (portal_total). The portal decides which records contain that word. Rows that its search does not find are left out, even if a published column has the word.", page.Total, narrowed.term, p.Total)
+				hint := ""
+				if !strings.Contains(narrowed.term, " ") { // only one spelling is known
+					hint = accentHint
+				}
+				warn(WarnPortalTextSearch, "The filters select %d records (base_portal_total), more than one export can hold, so the portal's own search for %q preselected %d of them (portal_total). Several spellings of a word are alternatives. The portal decides which records contain the word. Rows that its search does not find are left out, even if a published column has the word.%s", page.Total, narrowed.term, p.Total, hint)
 			} else if p == nil {
-				warn(WarnPortalTextSearch, "The portal's own search finds none of the words of the query. That is not proof that no row has them, so the search was not used, and the words were only looked up in the exported rows.")
+				warn(WarnPortalTextSearch, "The portal's own search finds none of the words of the query. That is not proof that no row has them, so the search was not used, and the words were only looked up in the exported rows."+accentHint)
 				p, s = page, src
 			}
 			sel, page, src = narrowed, p, s
@@ -269,6 +275,9 @@ func run[T any](ctx context.Context, c *Client, cat *category, q Query, compare 
 	}
 	if res.Truncated {
 		warn(WarnTruncated, "INCOMPLETE: the portal has %d records for these filters, but this result is based on only %d of them. One export holds at most %d rows. Do not count, add up, or rank these rows as if they were all. The portal chooses the exported rows, and its choice may vary between requests, so pages of this result may skip or repeat rows. Narrow the search by %s.", res.PortalTotal, res.ExportedRows, ExportCap, cat.narrow)
+	}
+	if cat == catAgreements && !res.Truncated && res.ExportedRows > exportChunk {
+		warn(WarnUnstableExport, "The portal builds exports of more than %d rows in several steps without a stable order, so this one can repeat a few rows in place of others. The totals are right, but treat total_matched as approximate, by about 1%%. Narrow the search by %s for an exact result.", exportChunk, cat.narrow)
 	}
 	slices.SortFunc(rows, compare)
 	res.Page, res.Rows = paginate(rows, q.Limit, q.Offset)
@@ -346,25 +355,45 @@ func (r tableRow) texts(columns []column) []string {
 	return out
 }
 
+// exportChunk is the number of rows that the portal reads at a time for an export.
+const exportChunk = 1000
+
 const (
 	maxNarrowingLookups = 4
 	minTermLength       = 3 // the portal does not index shorter words reliably
 )
 
 // narrow lets the portal's text search preselect rows. That search joins several words with
-// OR, so it gets one word: the first one whose results fit in an export, or else the rarest.
+// OR, so it gets one word, in all its spellings: the first one whose results fit in an export,
+// or else the rarest.
 // The caller checks all words again. If no word helps, the selection stays as it is. If the
 // portal finds none of the words, the returned page is nil.
-func (c *Client) narrow(ctx context.Context, sel selection, page *searchPage, src Source, words []string) (selection, *searchPage, Source, error) {
-	terms := slices.DeleteFunc(slices.Clone(words), func(w string) bool { return utf8.RuneCountInString(w) < minTermLength })
-	slices.SortStableFunc(terms, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
-	terms = slices.Compact(terms)
+func (c *Client) narrow(ctx context.Context, sel selection, page *searchPage, src Source, words []queryWord) (selection, *searchPage, Source, error) {
+	var terms []queryWord
+	for _, w := range words {
+		if utf8.RuneCountInString(w.folded) < minTermLength {
+			continue
+		}
+		i := slices.IndexFunc(terms, func(t queryWord) bool { return t.folded == w.folded })
+		if i < 0 {
+			terms = append(terms, w)
+			continue
+		}
+		for _, s := range w.spellings { // "león leon"
+			if !slices.Contains(terms[i].spellings, s) {
+				terms[i].spellings = append(terms[i].spellings, s)
+			}
+		}
+	}
+	slices.SortStableFunc(terms, func(a, b queryWord) int {
+		return utf8.RuneCountInString(b.folded) - utf8.RuneCountInString(a.folded)
+	})
 	terms = terms[:min(len(terms), maxNarrowingLookups)]
 	best, bestPage, bestSrc := sel, page, src
 	unknown := 0
 	for _, term := range terms {
 		trial := sel
-		trial.term = term
+		trial.term = term.term()
 		p, s, err := c.lookup(ctx, trial)
 		if err != nil {
 			return sel, nil, Source{}, err

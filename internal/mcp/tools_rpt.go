@@ -36,7 +36,7 @@ func rptTools() []toolDefinition {
 				"level":  integerProp(rpt.MaxLevel, "Civil servant level (nivel de complemento de destino). Labour posts have none."),
 				"group":  stringProp(rpt.GroupPattern, "Published group, such as A1, C1C2, or M1. A single civil servant group also matches combined values: A2 matches A1A2."),
 				"status": enumProp(rpt.Statuses, "V: marked vacant (not a job offer); NV: not vacant."),
-				"query":  textProp("Words of the title, unit, directive centre, or locality, in Spanish. Accents are ignored."),
+				"query":  textProp("Words of the title, unit, directive centre, or locality, in Spanish. Accents are ignored. Use province instead for places: many posts do not name theirs."),
 				"limit":  integerProp(rpt.MaxLimit, fmt.Sprintf("Posts to return (default %d).", rpt.DefaultLimit)),
 			}),
 			Annotations: readOnly,

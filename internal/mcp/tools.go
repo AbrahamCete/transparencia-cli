@@ -340,7 +340,7 @@ func portalTools() []toolDefinition {
 		},
 		{
 			Name:        "transparencia_agreements",
-			Description: "Agreements (convenios) and management assignments (encomiendas) of the Spanish central government: title, ministry, type, and whether they are active. There are about 50,000, so pass a ministry and active." + caveats,
+			Description: "Agreements (convenios) and management assignments (encomiendas) of the Spanish central government: title, ministry, type, and whether they are active. There are about 50,000, so pass a ministry and active. In a large set the portal's own search preselects by one word of the query and distinguishes accents in some words, so write Spanish words with their accents." + caveats,
 			InputSchema: objectSchema([]string{}, search(props{
 				"active": props{"type": "boolean", "description": "true returns only active agreements, false only those that are no longer active. Both by default."},
 			})),

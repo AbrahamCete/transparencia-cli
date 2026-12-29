@@ -88,7 +88,9 @@ var commandHelp = map[string]string{
 		"Agreements and management assignments of the central government.\n\n" +
 		"  --active             Only active agreements; --active=false for the others (default: both)\n" + searchHelp + capHelp +
 		"If the filters select more rows, the portal's own search preselects them by one word of\n" +
-		"--query (portal_search_term), and base_portal_total has their number before that. Rows that\n" +
+		"--query (portal_search_term), and base_portal_total has their number before that. That\n" +
+		"search distinguishes accents in some words, so write them (\"camión\"): it is then asked for\n" +
+		"both spellings. Accents of common place names (leon, jaen) are added for you. Rows that\n" +
 		"the portal's search does not find are left out. If it finds none of the words, the result is\n" +
 		"truncated instead of empty: narrow it by --ministry and --active.\n",
 	"revolving-door": "Usage: transparencia revolving-door [--ministry <name>] [--company <words>] [--query <words>]\n" +
@@ -107,7 +109,9 @@ var commandHelp = map[string]string{
 		"  --group <g>            Published group: A1, C1C2, M1, ... A single civil servant group\n" +
 		"                         also matches combined values: A2 matches A1A2 and A2C1\n" +
 		"  --status <s>           V (marked vacant) or NV (not vacant)\n" +
-		"  --query <text>         Words of the title, unit, directive centre, or locality\n" +
+		"  --query <text>         Words of the title, unit, directive centre, or locality. Use\n" +
+		"                         --province for places: many posts do not name theirs. Gerona\n" +
+		"                         and Girona, and similar pairs of names, are equivalent.\n" +
 		"  --limit <n>            Posts to return, 1..500 (default 20)\n" + rptCommonHelp,
 	"rpt post": "Usage: transparencia rpt post <code> [flags]\n" +
 		"One post with all its published fields. A few codes exist as a civil servant post and as\n" +

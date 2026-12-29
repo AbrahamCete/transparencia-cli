@@ -87,7 +87,7 @@ func TestLiveAgreementSearch(t *testing.T) {
 	active := true
 	res, err := c.Agreements(ctx, Query{Active: &active, Text: "universidad málaga", Limit: MaxLimit})
 	checkLive(t, res, err, 50, false)
-	if res.Filters.PortalTerm != "malaga" || res.TotalMatched < 10 {
+	if res.Filters.PortalTerm != "málaga malaga" || res.TotalMatched < 10 {
 		t.Errorf("term %q, %d matches", res.Filters.PortalTerm, res.TotalMatched)
 	}
 	for _, r := range res.Rows {
@@ -95,6 +95,61 @@ func TestLiveAgreementSearch(t *testing.T) {
 			t.Errorf("row = %s", *r.Title)
 		}
 	}
+}
+
+// TestLiveAccentedAgreementSearch covers words that the portal's search finds only as they are
+// written: in December 2026 "leon" had 79 agreements, "león" 1,039, and both together 1,091.
+func TestLiveAccentedAgreementSearch(t *testing.T) {
+	for word, atLeast := range map[string]int{"león": 1_039, "jaén": 203} {
+		t.Run(word, func(t *testing.T) {
+			c, ctx := newLive(t)
+			res, err := c.Agreements(ctx, Query{Text: word, Limit: MaxLimit})
+			checkLive(t, res, err, atLeast, false)
+			plain, err := c.Agreements(ctx, Query{Text: foldText(word), Limit: MaxLimit})
+			checkLive(t, plain, err, atLeast, false)
+			if plain.TotalMatched != res.TotalMatched || plain.Filters.PortalTerm != res.Filters.PortalTerm {
+				t.Errorf("%d matches without the accent, %d with it", plain.TotalMatched, res.TotalMatched)
+			}
+			// The joint search must have every row that the separate ones find. Exports of more
+			// than exportChunk rows are unstable: two of the same search differ by up to 12 rows.
+			read := func(term string) (map[string]int, int) {
+				sel := selection{cat: catAgreements, term: term}
+				page, _, err := c.lookup(ctx, sel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := map[string]int{}
+				if _, _, err := c.export(ctx, sel, page.Total, func(r tableRow) error {
+					rows[strings.Join(r.texts(catAgreements.columns), "|")]++
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return rows, page.Total
+			}
+			joint, total := read(res.Filters.PortalTerm)
+			for _, term := range strings.Fields(res.Filters.PortalTerm) {
+				rows, n := read(term)
+				t.Logf("%s: %d records, %d in the joint search", term, n, total)
+				missing, allowed := 0, 0
+				if total > exportChunk {
+					allowed = 20
+				}
+				for row, count := range rows {
+					missing += max(count-joint[row], 0)
+				}
+				if missing > allowed || n > total {
+					t.Errorf("the joint search lacks %d rows of %q", missing, term)
+				}
+			}
+		})
+	}
+}
+
+func TestLiveOfficialNameOfTheEcologicalTransitionMinistry(t *testing.T) {
+	c, ctx := newLive(t)
+	res, err := c.Salaries(ctx, Query{Ministry: "Ministerio para la Transición Ecológica y el Reto Demográfico", Limit: 1})
+	checkLive(t, res, err, 100, false)
 }
 
 func TestLiveRevolvingDoor(t *testing.T) {

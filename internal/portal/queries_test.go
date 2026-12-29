@@ -169,7 +169,7 @@ func TestPortalSearchPreselectsLargeSets(t *testing.T) {
 	// Neither word of the first query is unique, but only "malaga" fits in one export. The
 	// portal also finds three agreements whose title does not have the word.
 	res, err := c.Agreements(bg, Query{Active: active, Text: "ayuntamiento Málaga", Limit: 10})
-	if err != nil || res.Truncated || res.Filters.PortalTerm != "malaga" || res.PortalTotal != 9 || res.BasePortalTotal != portaltest.InteriorActiveTotal+portaltest.EqualityActiveTotal || res.TotalMatched != 5 || !codes(res.Warnings)[WarnPortalTextSearch] {
+	if err != nil || res.Truncated || res.Filters.PortalTerm != "málaga malaga" || res.PortalTotal != 9 || res.BasePortalTotal != portaltest.InteriorActiveTotal+portaltest.EqualityActiveTotal || res.TotalMatched != 5 || !codes(res.Warnings)[WarnPortalTextSearch] {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
 	for _, r := range res.Rows {
@@ -257,6 +257,9 @@ func TestResolveMinistry(t *testing.T) {
 		"igualdad": "E05071601", "Ministerio de Igualdad": "E05071601", "e05071601": "E05071601",
 		"PRESIDENCIA DEL GOBIERNO": "EA0008567", "interior": "E00003801", "Ministerio del Interior": "E00003801",
 		"E05023901": "E04585801", "asuntos exteriores": "E04585801", "Transición ecológica": "E05024701", "justicia": "E00004101", "rey": "I00000179",
+		// The portal publishes "Ministerio para Transición Ecológica y Reto el Demográfico".
+		"Ministerio para la Transición Ecológica y el Reto Demográfico": "E05024701", "transición ecológica y el reto demográfico": "E05024701",
+		"Ministerio para Transición Ecológica y Reto el Demográfico": "E05024701", "de la Presidencia": "E00004101",
 	} {
 		if m, err := resolveMinistry(list, query); err != nil || m.Codes[0] != want {
 			t.Errorf("%s = %+v, %v", query, m, err)

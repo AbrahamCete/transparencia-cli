@@ -49,6 +49,7 @@ const (
 	WarnTruncated        = "truncated"
 	WarnRowCount         = "row_count_mismatch"
 	WarnPortalTextSearch = "portal_text_search"
+	WarnUnstableExport   = "unstable_export"
 	WarnMinistryGap      = "ministry_filter_gap"
 	WarnFilterMismatch   = "filter_mismatch"
 	WarnUnreadable       = "unreadable_cells"
@@ -105,7 +106,8 @@ type Filters struct {
 	Active   *bool     `json:"active,omitempty"`
 	Text     string    `json:"query,omitempty"`
 	Company  string    `json:"company,omitempty"`
-	// PortalTerm is the word that the portal's own search used to preselect rows.
+	// PortalTerm is the word that the portal's own search used to preselect rows. If the word
+	// has several spellings, such as "león leon", the portal found the records with any of them.
 	PortalTerm string `json:"portal_search_term,omitempty"`
 }
 
