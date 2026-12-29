@@ -321,7 +321,7 @@ func portalTools() []toolDefinition {
 	const purpose = " The portal publishes these records for the public scrutiny of public office. Use them for that purpose, not to build profiles of individuals."
 	search := func(extra props) props {
 		p := withPaging(props{
-			"ministry": textProp("Current department, such as Igualdad, Presidencia del Gobierno, or a DIR3 code such as E05071601. Its predecessors are included. An ambiguous name returns the candidates."),
+			"ministry": textProp("Current department, such as Igualdad, Presidencia del Gobierno, or a DIR3 code such as E05071601 (not interchangeable with RPT body codes or acronyms). Its predecessors are included. An ambiguous name returns the candidates."),
 			"query":    textProp("Words that must all occur as whole words in the published columns of a row. Case and accents are ignored."),
 		})
 		for name, prop := range extra {

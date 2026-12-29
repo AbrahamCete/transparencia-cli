@@ -361,7 +361,7 @@ func (c *Client) unlistedPlan(ctx context.Context, kinds []string, name string) 
 		}
 	}
 	if len(found) == 0 {
-		return nil, &NotFoundError{Message: "no ministry or body of the job catalogue matches that name; use a code from the results, such as 50244"}
+		return nil, &NotFoundError{Message: "no ministry or body of the job catalogue matches that name; use an RPT body code (such as 50244), acronym (such as MAPA), or name (DIR3 codes from active publicity do not apply here)"}
 	}
 	if len(found) > 1 {
 		return nil, &ValidationError{Message: fmt.Sprintf("ministry matches %d portal pages; use a longer name", len(found))}

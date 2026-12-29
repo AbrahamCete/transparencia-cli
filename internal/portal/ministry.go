@@ -41,7 +41,7 @@ func resolveMinistry(list []Ministry, query string) (*Ministry, error) {
 	}
 	switch len(partial) {
 	case 0:
-		return nil, &NotFoundError{Message: "the portal's filter has no such ministry; run 'transparencia ministries' for the names and codes"}
+		return nil, &NotFoundError{Message: "the portal's active-publicity filter has no such ministry; use a department name or DIR3 code such as E05071601 (RPT catalogue codes and acronyms do not apply here; run 'transparencia ministries' for valid values)"}
 	case 1:
 		return &partial[0], nil
 	}

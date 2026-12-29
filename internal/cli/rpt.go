@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 
@@ -40,16 +39,6 @@ func (a *App) runRPT(ctx context.Context, args []string) int {
 	return a.usageError(ctx, EffectiveHumanFlag(args), fmt.Sprintf("unknown rpt subcommand %s: use %s (run 'transparencia help rpt' for usage)", safe.QuoteInput(cmd), rptSubcommands))
 }
 
-// rptUsage answers a command line that was not accepted: with the help if it asked for it,
-// and with the error otherwise.
-func (a *App) rptUsage(ctx context.Context, c *command, err error) int {
-	var help *helpRequest
-	if errors.As(err, &help) {
-		return a.writeText(ctx, c.human, commandHelp[help.command])
-	}
-	return writeError(ctx, a.Stderr, c.human, err)
-}
-
 func (a *App) runRPTSearch(ctx context.Context, args []string) int {
 	q := rpt.SearchQuery{Limit: rpt.DefaultLimit}
 	hasLevel := false
@@ -70,7 +59,7 @@ func (a *App) runRPTSearch(ctx context.Context, args []string) int {
 		}
 	}
 	if err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, func(ctx context.Context) (*rpt.SearchResult, error) { return a.RPT.Search(ctx, q) }, renderRPTSearch)
 }
@@ -82,7 +71,7 @@ func (a *App) runRPTPost(ctx context.Context, args []string) int {
 	c.text(&q.Kind, "kind")
 	c.text(&q.Ministry, "ministry")
 	if err := c.parse(args); err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	q.Code = c.argument
 	return runQuery(ctx, a, c, func(ctx context.Context) (*rpt.PostResult, error) { return a.RPT.Post(ctx, q) }, renderRPTPost)
@@ -95,7 +84,7 @@ func (a *App) runRPTVacancies(ctx context.Context, args []string) int {
 	c.text(&q.Ministry, "ministry")
 	c.text(&q.Province, "province")
 	if err := c.parse(args); err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, func(ctx context.Context) (*rpt.VacancyResult, error) { return a.RPT.Vacancies(ctx, q) }, renderRPTVacancies)
 }
@@ -106,7 +95,7 @@ func (a *App) runRPTStats(ctx context.Context, args []string) int {
 	c.text(&by, "by")
 	c.text(&kind, "kind")
 	if err := c.parse(args); err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, func(ctx context.Context) (*rpt.StatsResult, error) { return a.RPT.Stats(ctx, by, kind) }, renderRPTStats)
 }
@@ -118,7 +107,7 @@ func (a *App) runRPTKeys(ctx context.Context, args []string) int {
 	c.text(&q.Kind, "kind")
 	c.text(&q.Ministry, "ministry")
 	if err := c.parse(args); err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	q.Code = c.argument
 	return runQuery(ctx, a, c, func(ctx context.Context) (*rpt.KeysResult, error) { return a.RPT.Keys(ctx, q) }, renderRPTKeys)
@@ -127,7 +116,7 @@ func (a *App) runRPTKeys(ctx context.Context, args []string) int {
 func (a *App) runRPTInfo(ctx context.Context, args []string) int {
 	c := newQuery("rpt info", args)
 	if err := c.parse(args); err != nil {
-		return a.rptUsage(ctx, c, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, a.RPT.Info, renderRPTInfo)
 }

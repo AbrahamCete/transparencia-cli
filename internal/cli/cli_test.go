@@ -201,11 +201,22 @@ func TestInvalidInputExitsTwoWithoutIO(t *testing.T) {
 		"help topic":           {"help", "contracts"},
 		"help with two topics": {"help", "salaries", "severance"},
 		"version argument":     {"version", "x"},
-		"subcommand --help":    {"severance", "--help"},
 	} {
 		if code := h.run(args...); code != ExitUsage || h.stdout.Len() != 0 || !strings.Contains(h.stderr.String(), "rror") {
 			t.Errorf("%s: exit=%d stdout=%q stderr=%q", name, code, h.stdout.String(), h.stderr.String())
 		}
+	}
+	for _, args := range [][]string{
+		{"categories", "--help"}, {"ministries", "-h"}, {"salaries", "--help"},
+		{"agreements", "-h"}, {"revolving-door", "--help"}, {"severance", "--help"},
+		{"version", "--help"}, {"mcp", "--help"}, {"help", "--help"},
+	} {
+		if code := h.run(args...); code != ExitOK || h.stderr.Len() != 0 || !strings.Contains(h.stdout.String(), "Usage:") {
+			t.Errorf("%v: exit=%d stdout=%q stderr=%q", args, code, h.stdout.String(), h.stderr.String())
+		}
+	}
+	if code := h.run("help", "rpt", "nope"); code != ExitUsage || !strings.Contains(h.stderr.String(), `unknown help topic \"rpt nope\"`) {
+		t.Errorf("help rpt nope: exit=%d stderr=%q", code, h.stderr.String())
 	}
 	if n := h.srv.Hits.Load() + h.rpt.Hits.Load(); n != 0 {
 		t.Fatalf("invalid input made %d requests", n)

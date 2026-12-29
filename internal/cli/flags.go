@@ -62,8 +62,7 @@ func EffectiveHumanFlag(args []string) bool {
 	return human
 }
 
-// helpRequest reports -h or --help after a command. The rpt commands print their help. The
-// other commands treat it as a usage error that names the help command.
+// helpRequest reports -h or --help after a command so commandUsage prints its help and exits 0.
 type helpRequest struct{ command string }
 
 func (e *helpRequest) Error() string {

@@ -25,7 +25,7 @@ func integerProp(hi int, description string) props {
 func rptTools() []toolDefinition {
 	const caveats = " Status V (vacante) is NOT an open job offer: the post may already be committed, and the status does not strictly match legal situations. Always pass on the official notice in the warnings array, and cite the attribution and snapshot_date in sources."
 	kind := enumProp(rpt.Kinds, "pf: civil servants; pl: labour staff; all (default).")
-	ministry := textProp("Ministry or body: code (50244), acronym (MAPA, AEAT, CSIC), or a distinctive part of the name. Strongly preferred: it reads small workbooks instead of 36 MB national ones. Agencies are separate bodies.")
+	ministry := textProp("Ministry or body: RPT catalogue code (50244), acronym (MAPA, AEAT, CSIC), or a distinctive part of the name (not interchangeable with active-publicity DIR3 codes). Strongly preferred: it reads small workbooks instead of 36 MB national ones. Agencies are separate bodies.")
 	province := textProp("Province of the unit: name (Madrid, A Coruña), two-digit code (28), or Extranjero for posts abroad.")
 	return []toolDefinition{
 		{

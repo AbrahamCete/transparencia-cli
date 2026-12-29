@@ -74,11 +74,24 @@ func (a *App) writeText(ctx context.Context, human bool, text string) int {
 	return ExitOK
 }
 
+func (a *App) commandUsage(ctx context.Context, c *command, err error) int {
+	var help *helpRequest
+	if errors.As(err, &help) {
+		return a.writeText(ctx, c.human, commandHelp[help.command])
+	}
+	return writeError(ctx, a.Stderr, c.human, err)
+}
+
 func (a *App) runHelp(ctx context.Context, args []string) int {
-	if len(args) == 2 { // a subcommand, such as "rpt search"
-		if topic := strings.Join(args, " "); commandHelp[topic] != "" {
-			args = []string{topic}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return a.writeText(ctx, false, commandHelp["help"])
+	}
+	if len(args) == 2 && args[0] == "rpt" {
+		topic := strings.Join(args, " ")
+		if text, ok := commandHelp[topic]; ok {
+			return a.writeText(ctx, false, text)
 		}
+		return a.usageError(ctx, EffectiveHumanFlag(args), fmt.Sprintf("unknown help topic %s: use %s", safe.QuoteInput(topic), rptSubcommands))
 	}
 	switch {
 	case len(args) == 0:
@@ -96,7 +109,7 @@ func (a *App) runHelp(ctx context.Context, args []string) int {
 func (a *App) runVersion(ctx context.Context, args []string) int {
 	c := newCommand("version", args)
 	if err := c.parse(args); err != nil {
-		return writeError(ctx, a.Stderr, c.human, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	if c.human {
 		return a.writeText(ctx, true, "transparencia-cli "+safe.SanitizeText(a.Version)+"\n")
@@ -108,8 +121,11 @@ func (a *App) runVersion(ctx context.Context, args []string) int {
 }
 
 func (a *App) runMCP(ctx context.Context, args []string) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return a.writeText(ctx, false, commandHelp["mcp"])
+	}
 	if len(args) > 0 {
-		return a.usageError(ctx, EffectiveHumanFlag(args), "mcp does not accept arguments")
+		return a.usageError(ctx, EffectiveHumanFlag(args), "mcp does not accept arguments (run 'transparencia help mcp' for usage)")
 	}
 	if a.RunMCP == nil {
 		return writeError(ctx, a.Stderr, false, errors.New("MCP server runner is not configured"))
@@ -262,7 +278,7 @@ func newSearch(name string, args []string, q *portal.Query) *command {
 // runSearch parses the flags and answers a query of one category.
 func runSearch[T any](ctx context.Context, a *App, c *command, args []string, q *portal.Query, search func(context.Context, portal.Query) (*portal.Result[T], error), row func(*humanWriter, T)) int {
 	if err := c.parse(args); err != nil {
-		return writeError(ctx, a.Stderr, c.human, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, func(ctx context.Context) (*portal.Result[T], error) { return search(ctx, *q) },
 		func(h *humanWriter, r *portal.Result[T]) { renderResult(h, r, row) })
@@ -271,7 +287,7 @@ func runSearch[T any](ctx context.Context, a *App, c *command, args []string, q 
 func (a *App) runCategories(ctx context.Context, args []string) int {
 	c := newQuery("categories", args)
 	if err := c.parse(args); err != nil {
-		return writeError(ctx, a.Stderr, c.human, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, a.Portal.Categories, renderCategories)
 }
@@ -279,7 +295,7 @@ func (a *App) runCategories(ctx context.Context, args []string) int {
 func (a *App) runMinistries(ctx context.Context, args []string) int {
 	c := newQuery("ministries", args)
 	if err := c.parse(args); err != nil {
-		return writeError(ctx, a.Stderr, c.human, err)
+		return a.commandUsage(ctx, c, err)
 	}
 	return runQuery(ctx, a, c, a.Portal.Ministries, renderMinistries)
 }
