@@ -51,6 +51,32 @@ func TestReleaseVerifiesWhatCIVerifies(t *testing.T) {
 	}
 }
 
+// The Windows step must reach every package, so it cannot name them one by one.
+func TestWindowsStepCompilesEveryPackage(t *testing.T) {
+	step := workflowStep(readRepoFile(t, ".github", "workflows", "ci.yml"), "Compile Windows test binaries for all packages")
+	if !strings.Contains(step, "go list ./...") || !strings.Contains(step, "GOOS=windows") {
+		t.Errorf("step = %s", step)
+	}
+}
+
+func TestDocsCoverBothParts(t *testing.T) {
+	for name, body := range map[string]string{
+		"Spanish document": readRepoFile(t, "docs", "reforma-digital-README.md"), "README": readRepoFile(t, "README.md"),
+	} {
+		for _, want := range []string{
+			"`salaries`", "`agreements`", "`revolving-door`", "`severance`",
+			"`rpt search", "`rpt post", "`rpt vacancies", "`rpt stats", "`rpt keys", "`rpt info",
+			"`transparencia_salaries`", "`transparencia_agreements`", "`transparencia_revolving_door`", "`transparencia_severance`",
+			"`transparencia_rpt_search_posts`", "`transparencia_rpt_get_post`", "`transparencia_rpt_vacancy_summary`", "`transparencia_rpt_explain_key`",
+			"truncated", "no se corresponde",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %s", name, want)
+			}
+		}
+	}
+}
+
 func TestModuleAndDocs(t *testing.T) {
 	mod := readRepoFile(t, "go.mod")
 	if strings.Contains(mod, "require") || !strings.Contains(mod, "\ngo 1.24\n") {
